@@ -4,7 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
-
+const { registerOfflineVaultHandlers } = require('./offline-vault');
 // 🛡️ CRITICAL FIX 1: Electron Application Menu එක සම්පූර්ණයෙන්ම ඉවත් කිරීම
 Menu.setApplicationMenu(null);
 
@@ -149,9 +149,10 @@ if (!gotTheLock) {
   });
   
   app.whenReady().then(() => {
-    createWindow();
-    initPrintWorkerWindow();
-    startLocalLanPrintServer();
+      registerOfflineVaultHandlers(ipcMain, app);
+      createWindow();
+      initPrintWorkerWindow();
+      startLocalLanPrintServer();
     setTimeout(() => {
       createOrUpdateCustomerDisplay();
     }, 1500);
