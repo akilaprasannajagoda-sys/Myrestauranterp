@@ -7,8 +7,31 @@
 // 📑 SMART INVOICE LIST PAGINATION (ZERO-LAG BROWSER RENDERING)
 // ==========================================================================
 
-import { erpState, currentTenant, currentTenantInfo, currentUserRole } from './state.js';
-import { showLiveToast, downloadCSVFile, generateReportPDF, sendInvoiceViaWhatsApp, getLocalDateString, formatDateTimeLocal, showCustomInputModal, verifyPin } from './utils.js';
+import { erpState, currentTenant, currentTenantInfo, currentUserRole, sharedOfflineDB } from './state.js';
+import { showLiveToast, downloadCSVFile, generateReportPDF, getLocalDateString, formatDateTimeLocal, showCustomInputModal, verifyPin } from './utils.js';
+
+let cachedPendingLocalInvoices = [];
+let pendingCacheLastLoadedAt = 0;
+
+export async function refreshPendingLocalInvoicesCache() {
+  if (!currentTenant) {
+    cachedPendingLocalInvoices = [];
+    return [];
+  }
+  if (window.electronAPI && window.electronAPI.vaultGetInvoices) {
+    try {
+      cachedPendingLocalInvoices = await window.electronAPI.vaultGetInvoices(currentTenant);
+    } catch (e) { cachedPendingLocalInvoices = []; }
+  } else if (sharedOfflineDB) {
+    try {
+      cachedPendingLocalInvoices = await sharedOfflineDB.offlineInvoices.where("synced").equals(0).toArray();
+    } catch (e) { cachedPendingLocalInvoices = []; }
+  } else {
+    cachedPendingLocalInvoices = [];
+  }
+  pendingCacheLastLoadedAt = Date.now();
+  return cachedPendingLocalInvoices;
+}
 import { convertRecipeQtyToBaseUnit } from './menu.js';
 import { sendDirectSilentPrint } from './printer.js';
 
@@ -39,60 +62,61 @@ export let activeReportTabName = "invoices";
 export function switchReportTab(tabName) {
   activeReportTabName = tabName;
   
-  // 🛎️ All Report Sub-tabs including serviceCharge & Day-End History
-  ["invoices", "pnl", "hourly", "waiters", "items", "credits", "serviceCharge", "dayEndHistory"].forEach(t => {
-    const sec = document.getElementById("reportSection-" + t);
-    const tabBtn = document.getElementById("repTab-" + t);
-    if (sec) sec.classList.add("hidden");
-    if (tabBtn) {
-      tabBtn.className = "px-3 py-1.5 rounded-lg text-gray-600 hover:text-gray-900 font-bold cursor-pointer";
-    }
-  });
-  
-  const activeSec = document.getElementById("reportSection-" + tabName);
-  const activeBtn = document.getElementById("repTab-" + tabName);
-  if (activeSec) activeSec.classList.remove("hidden");
-  if (activeBtn) {
-    activeBtn.className = "px-3 py-1.5 rounded-lg bg-green-600 text-white shadow-sm font-bold cursor-pointer";
+  // 🛎️ All Report Sub-tabs including serviceCharge, Day-End History & Pending Offline Bills
+["invoices", "pnl", "hourly", "waiters", "items", "credits", "serviceCharge", "dayEndHistory", "pendingOffline"].forEach(t => {
+  const sec = document.getElementById("reportSection-" + t);
+  const tabBtn = document.getElementById("repTab-" + t);
+  if (sec) sec.classList.add("hidden");
+  if (tabBtn) {
+    tabBtn.className = "px-3 py-1.5 rounded-lg text-gray-600 hover:text-gray-900 font-bold cursor-pointer";
   }
-  
-  // Hide general date bar when Day-End History is active (since it has its own dedicated filter bar)
-  const generalDateBar = document.getElementById("repDateFilterBar");
-  if (generalDateBar) {
-    if (tabName === "dayEndHistory") {
-      generalDateBar.classList.add("hidden");
-    } else {
-      generalDateBar.classList.remove("hidden");
-    }
-  }
-  
-  if (tabName === "pnl") {
-    renderPnLStatement();
-  } else if (tabName === "hourly") {
-    renderHourlyVelocityReport();
-  } else if (tabName === "waiters") {
-    renderWaiterSalesReport();
-  } else if (tabName === "items") {
-    renderItemWiseSalesSummary();
-  } else if (tabName === "credits") {
-    renderCustomerCreditsLedger();
-  } else if (tabName === "serviceCharge") {
-    renderServiceChargeReport();
-  } else if (tabName === "dayEndHistory") {
-    const fromIn = document.getElementById("zHistFromDate");
-    const toIn = document.getElementById("zHistToDate");
-    if (fromIn && !fromIn.value) {
-      const now = new Date();
-      fromIn.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
-    }
-    if (toIn && !toIn.value) {
-      toIn.value = getLocalDateString();
-    }
-    renderDayEndHistoryTable();
+});
+
+const activeSec = document.getElementById("reportSection-" + tabName);
+const activeBtn = document.getElementById("repTab-" + tabName);
+if (activeSec) activeSec.classList.remove("hidden");
+if (activeBtn) {
+  activeBtn.className = "px-3 py-1.5 rounded-lg bg-green-600 text-white shadow-sm font-bold cursor-pointer";
+}
+
+const generalDateBar = document.getElementById("repDateFilterBar");
+if (generalDateBar) {
+  if (tabName === "dayEndHistory" || tabName === "pendingOffline") {
+    generalDateBar.classList.add("hidden");
   } else {
-    currentInvoicesPage = 1;
-    renderInvoiceReportsList();
+    generalDateBar.classList.remove("hidden");
   }
+}
+
+if (tabName === "pnl") {
+  renderPnLStatement();
+} else if (tabName === "hourly") {
+  renderHourlyVelocityReport();
+} else if (tabName === "waiters") {
+  renderWaiterSalesReport();
+} else if (tabName === "items") {
+  renderItemWiseSalesSummary();
+} else if (tabName === "credits") {
+  renderCustomerCreditsLedger();
+} else if (tabName === "serviceCharge") {
+  renderServiceChargeReport();
+} else if (tabName === "dayEndHistory") {
+  const fromIn = document.getElementById("zHistFromDate");
+  const toIn = document.getElementById("zHistToDate");
+  if (fromIn && !fromIn.value) {
+    const now = new Date();
+    fromIn.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+  }
+  if (toIn && !toIn.value) {
+    toIn.value = getLocalDateString();
+  }
+  renderDayEndHistoryTable();
+} else if (tabName === "pendingOffline") {
+  renderPendingOfflineBillsTable();
+} else {
+  currentInvoicesPage = 1;
+  renderInvoiceReportsList();
+}
 }
 
 export function setReportPeriodPreset(preset) {
@@ -202,11 +226,36 @@ export function getFilteredInvoicesList() {
   const fromVal = document.getElementById("repFromDate")?.value;
   const toVal = document.getElementById("repToDate")?.value;
   const payFilter = document.getElementById("repPayMethodFilter")?.value || "ALL";
-
+  
   const fromTime = fromVal ? new Date(fromVal).getTime() : 0;
   const toTime = toVal ? new Date(toVal).getTime() : Infinity;
-
-  return Object.entries(erpState.invoices || {}).filter(([id, inv]) => {
+  
+  // Merge Cloud + Pending Local DB Invoices without duplicates
+  const pendingMap = new Map();
+  (cachedPendingLocalInvoices || []).forEach(item => {
+    const inv = item.invoiceData || item;
+    if (inv && inv.invoiceNumber) {
+      pendingMap.set(inv.invoiceNumber, { ...inv, _isLocalOnly: true });
+    }
+  });
+  
+  const mergedEntries = [];
+  const seenNumbers = new Set();
+  
+  Object.entries(erpState.invoices || {}).forEach(([id, inv]) => {
+    if (!inv) return;
+    const isPendingLocal = pendingMap.has(inv.invoiceNumber);
+    seenNumbers.add(inv.invoiceNumber);
+    mergedEntries.push([id, { ...inv, _isLocalOnly: isPendingLocal }]);
+  });
+  
+  pendingMap.forEach((inv, invNum) => {
+    if (!seenNumbers.has(invNum)) {
+      mergedEntries.push([`inv_${invNum}`, inv]);
+    }
+  });
+  
+  return mergedEntries.filter(([id, inv]) => {
     const invTime = new Date(inv.createdAt || 0).getTime();
     if (invTime < fromTime || invTime > toTime) return false;
     if (payFilter !== "ALL" && inv.payment && inv.payment.method !== payFilter) return false;
@@ -224,9 +273,17 @@ export function renderInvoiceReportsList() {
   const tbody = document.getElementById("repInvoicesTableBody");
   const countBadge = document.getElementById("repInvoiceCount");
   if (!tbody) return;
-
+  
+  // Refresh pending Local DB cache silently if needed
+  if (Date.now() - pendingCacheLastLoadedAt > 1500) {
+    const prevSig = cachedPendingLocalInvoices.map(x => x.invoiceNumber).join(",");
+    refreshPendingLocalInvoicesCache().then((fresh) => {
+      const nextSig = fresh.map(x => x.invoiceNumber).join(",");
+      if (prevSig !== nextSig) renderInvoiceReportsList();
+    });
+  }
+  
   const list = getFilteredInvoicesList();
-
   let totalCash = 0;
   let totalCard = 0;
   let totalTransfer = 0;
@@ -320,6 +377,7 @@ export function renderInvoiceReportsList() {
     tr.className = `border-b border-gray-100 ${isVoided ? 'bg-red-50/50 opacity-70' : 'hover:bg-gray-50'}`;
     tr.innerHTML = `
       <td class="p-3.5 font-mono font-bold ${isVoided ? 'text-gray-400 line-through' : 'text-blue-600'}">
+        ${inv._isLocalOnly ? `<span class="mr-1.5 text-[9px] bg-amber-500 text-white font-black px-1.5 py-0.5 rounded uppercase shadow-2xs">LOCAL DB</span>` : ''}
         ${inv.invoiceNumber}
         ${isVoided ? `<span class="ml-1 text-[9px] bg-red-600 text-white font-black px-1.5 py-0.2 rounded">VOIDED</span>` : ''}
       </td>
@@ -1521,31 +1579,65 @@ export function exportCurrentReportToCSV() {
 export let currentZReportCalculatedData = null;
 
 export async function openDayEndModal() {
-  const now = new Date();
-  const todayLocalStr = getLocalDateString(now);
-
-  let shiftStartTimeMs;
-  if (now.getHours() < 5) {
-    shiftStartTimeMs = now.getTime() - (24 * 60 * 60 * 1000);
-  } else {
-    const todayMorning = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 5, 0, 0);
-    shiftStartTimeMs = todayMorning.getTime();
-  }
-
-  const pastReports = Object.values(erpState.dayEndReports || {});
-  if (pastReports.length > 0) {
-    const validPastTimestamps = pastReports
-      .map(r => new Date(r.auditTime || r.timestamp || r.date).getTime())
-      .filter(t => !isNaN(t) && t < now.getTime());
-
-    if (validPastTimestamps.length > 0) {
-      const lastAuditTimestamp = Math.max(...validPastTimestamps);
-      const hoursSinceLastZ = (now.getTime() - lastAuditTimestamp) / (1000 * 60 * 60);
-      if (hoursSinceLastZ <= 36) {
-        shiftStartTimeMs = lastAuditTimestamp;
+    // 🚫 STRICT RULE: Block Day-End Z-Report if ANY unsynced invoice exists in Local DB!
+    const pendingLocalList = await refreshPendingLocalInvoicesCache();
+    if (pendingLocalList && pendingLocalList.length > 0) {
+      const pendingSum = pendingLocalList.reduce((acc, it) => acc + parseFloat((it.invoiceData || it).netTotal || 0), 0);
+      const warnTxt = document.getElementById("dayEndPendingWarningText");
+      if (warnTxt) {
+        warnTxt.innerHTML = `Local Database එකේ Firebase වෙත Sync නොවුණු බිල් <b>${pendingLocalList.length} ක්</b> (Rs. ${pendingSum.toFixed(2)}) ඇත!<br><br>Day-End (Z-Report) දැමීමට පෙර කරුණාකර Internet සම්බන්ධ කර එම බිල් සියල්ල Cloud වෙත Sync කරන්න.`;
+      }
+      document.getElementById("dayEndPendingWarningModal")?.classList.remove("hidden");
+      return;
+    }
+    
+    const now = new Date();
+    const todayLocalStr = getLocalDateString(now);
+    
+    let shiftStartTimeMs;
+    if (now.getHours() < 5) {
+      shiftStartTimeMs = now.getTime() - (24 * 60 * 60 * 1000);
+    } else {
+      const todayMorning = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 5, 0, 0);
+      shiftStartTimeMs = todayMorning.getTime();
+    }
+    
+    const pastReports = Object.values(erpState.dayEndReports || {});
+    if (pastReports.length > 0) {
+      const validPastTimestamps = pastReports
+        .map(r => new Date(r.auditTime || r.timestamp || r.date).getTime())
+        .filter(t => !isNaN(t) && t < now.getTime());
+      
+      if (validPastTimestamps.length > 0) {
+        const lastAuditTimestamp = Math.max(...validPastTimestamps);
+        const hoursSinceLastZ = (now.getTime() - lastAuditTimestamp) / (1000 * 60 * 60);
+        if (hoursSinceLastZ <= 36) {
+          shiftStartTimeMs = lastAuditTimestamp;
+        }
       }
     }
-  }
+    
+    // 🔄 Fetch ALL shift invoices cleanly from Firebase (Ignores old repFromDate filter & 30-limit!)
+    if (window.isRealCloudReady && window.isRealCloudReady() && fbQuery && fbQuery.query && dbRef && currentTenant) {
+      try {
+        const shiftStartIso = new Date(shiftStartTimeMs).toISOString();
+        const q = fbQuery.query(
+          dbRef(`tenants/${currentTenant}/invoices`),
+          fbQuery.orderByChild("createdAt"),
+          fbQuery.startAt(shiftStartIso)
+        );
+        const snap = await Promise.race([
+          fbQuery.get(q),
+          new Promise((_, rej) => setTimeout(() => rej(new Error("Z-Report Fetch Timeout")), 5000))
+        ]);
+        if (snap && snap.exists()) {
+          if (!erpState.invoices) erpState.invoices = {};
+          Object.assign(erpState.invoices, snap.val());
+        }
+      } catch (e) {
+        console.warn("Z-Report shift fetch fallback to memory:", e.message);
+      }
+    }
 
   let openingFloat = 0;
   Object.values(erpState.pettyCash || {}).forEach(p => {
@@ -2556,7 +2648,102 @@ export function exportDayEndHistoryToCSV() {
   downloadCSVFile(csv, `DayEnd_ZReports_History_${fromVal}_to_${toVal}.csv`);
 }
 
+// ==========================================================================
+// 8. PENDING OFFLINE BILLS VIEWER & MANUAL SYNC CONTROLLER
+// ==========================================================================
+export async function renderPendingOfflineBillsTable() {
+  const tbody = document.getElementById("pendingOfflineTableBody");
+  const countEl = document.getElementById("pendingOfflineCountVal");
+  const totalEl = document.getElementById("pendingOfflineTotalVal");
+  const otherEl = document.getElementById("pendingOfflineOtherVal");
+  if (!tbody) return;
+  
+  const list = await refreshPendingLocalInvoicesCache();
+  let pettyCount = 0;
+  let attCount = 0;
+  if (currentTenant && window.electronAPI && window.electronAPI.vaultGetPetty) {
+    try {
+      pettyCount = (await window.electronAPI.vaultGetPetty(currentTenant)).length;
+      attCount = (await window.electronAPI.vaultGetAttendance(currentTenant)).length;
+    } catch (e) {}
+  }
+  
+  let totalSum = 0;
+  list.forEach(item => {
+    const inv = item.invoiceData || item;
+    totalSum += parseFloat(inv.netTotal || 0);
+  });
+  
+  if (countEl) countEl.innerText = `${list.length} Bills`;
+  if (totalEl) totalEl.innerText = `Rs. ${totalSum.toFixed(2)}`;
+  if (otherEl) otherEl.innerText = `Petty: ${pettyCount} | Att: ${attCount}`;
+  
+  if (list.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="6" class="text-center py-10 text-green-600 font-bold">✅ Sync වීමට ඉතිරි Local DB බිල් කිසිවක් නොමැත (100% Synced to Firebase).</td></tr>`;
+    return;
+  }
+  
+  tbody.innerHTML = "";
+  list.slice().reverse().forEach(item => {
+    const inv = item.invoiceData || item;
+    const errMsg = item.syncError ? `⚠️ ${item.syncError}` : "⏳ Waiting for Cloud Sync";
+    const tr = document.createElement("tr");
+    tr.className = "hover:bg-amber-50/40 border-b border-gray-100";
+    tr.innerHTML = `
+      <td class="p-3.5 font-mono font-bold text-blue-700">
+        <span class="mr-1.5 text-[9px] bg-amber-500 text-white font-black px-1.5 py-0.5 rounded uppercase">LOCAL DB</span>
+        ${inv.invoiceNumber}
+      </td>
+      <td class="p-3.5 text-gray-500">${new Date(inv.createdAt || Date.now()).toLocaleString()}</td>
+      <td class="p-3.5 font-bold">${inv.orderType || 'Dine-in'} (Table: ${inv.tableNo || 'N/A'})</td>
+      <td class="p-3.5 uppercase font-bold text-xs">${inv.payment ? inv.payment.method : 'cash'}</td>
+      <td class="p-3.5 text-right font-black text-gray-900">Rs. ${parseFloat(inv.netTotal || 0).toFixed(2)}</td>
+      <td class="p-3.5 text-[11px] font-bold ${item.syncError ? 'text-red-600' : 'text-amber-700'}">${errMsg}</td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+export async function manualSyncAllOfflineData() {
+  const btn = document.getElementById("btnManualSyncAllOffline");
+  if (!navigator.onLine) {
+    showLiveToast("❌ Internet නැත!", "Sync කිරීමට කරුණාකර Internet හෝ Hotspot සම්බන්ධ කරන්න.", "warning", "fa-wifi");
+    return;
+  }
+  
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Syncing to Firebase...`;
+  }
+  
+  try {
+    if (window.triggerBackgroundTerminalAuth) {
+      await window.triggerBackgroundTerminalAuth();
+    }
+    
+    if (!(window.isRealCloudReady && window.isRealCloudReady())) {
+      showLiveToast("🔒 Cloud Login අවශ්‍යයි", "Firebase වෙත සම්බන්ධ වීමට කරුණාකර Internet ඇතිව Cloud Login වන්න (හෝ Signal පරීක්ෂා කරන්න).", "warning", "fa-lock");
+      return;
+    }
+    
+    if (window.syncAllOfflineQueuesSafely) {
+      await window.syncAllOfflineQueuesSafely();
+    }
+    await renderPendingOfflineBillsTable();
+    renderInvoiceReportsList();
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = `<i class="fa-solid fa-cloud-arrow-up"></i> <span>🔄 Sync All Now (Firebase යවන්න)</span>`;
+    }
+  }
+}
+
 // Global Window Exports
+window.refreshPendingLocalInvoicesCache = refreshPendingLocalInvoicesCache;
+window.renderPendingOfflineBillsTable = renderPendingOfflineBillsTable;
+window.manualSyncAllOfflineData = manualSyncAllOfflineData;
+window.renderInvoiceReportsList = renderInvoiceReportsList;
 window.switchReportTab = switchReportTab;
 window.setReportPeriodPreset = setReportPeriodPreset;
 window.applyReportDateFilter = applyReportDateFilter;
