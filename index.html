@@ -489,9 +489,16 @@ visibility: visible;
             </div>
           </div>
 
-   <span class="flex items-center gap-1.5 text-[10px] bg-green-50 text-green-700 border border-green-200 px-2.5 py-1 rounded-full font-bold">
-  <span class="w-2 h-2 rounded-full bg-green-500"></span>
-  Cloud Realtime
+   <!-- 📦 Pending Offline Bills Pill (Click කළ විට Pending Screen එකට යයි) -->
+<button type="button" id="headerPendingSyncBadge" onclick="openPendingOfflineBillsView()" class="hidden flex items-center gap-1.5 text-[10px] bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-400 px-2.5 py-1 rounded-full font-black animate-pulse cursor-pointer">
+  <i class="fa-solid fa-box-archive text-amber-700"></i>
+  <span id="headerPendingSyncText">0 Pending</span>
+</button>
+
+<!-- 🌐 Real Live Internet / Signal / Package Status Badge -->
+<span id="headerCloudStatusBadge" class="flex items-center gap-1.5 text-[10px] bg-green-50 text-green-700 border border-green-200 px-2.5 py-1 rounded-full font-bold">
+  <span id="headerCloudStatusDot" class="w-2 h-2 rounded-full bg-green-500"></span>
+  <span id="headerCloudStatusText">Checking...</span>
 </span>
 
 <!-- 🚪 DEDICATED FULLSCREEN EXIT BUTTON -->
@@ -1722,6 +1729,9 @@ visibility: visible;
 <button onclick="switchReportTab('dayEndHistory')" id="repTab-dayEndHistory" class="px-3 py-1.5 rounded-lg text-gray-600 hover:text-gray-900 font-bold cursor-pointer">
   📑 Day-End History
 </button>
+<button onclick="switchReportTab('pendingOffline')" id="repTab-pendingOffline" class="px-3 py-1.5 rounded-lg text-gray-600 hover:text-gray-900 font-bold cursor-pointer">
+  📦 Pending Offline Bills <span id="repTabPendingCount" class="hidden ml-1 bg-red-600 text-white text-[9px] px-1.5 py-0.2 rounded-full">0</span>
+</button>
 </div>
           </div>
 
@@ -2195,13 +2205,66 @@ visibility: visible;
                       <th class="p-3.5 text-right">Actions</th>
                     </tr>
                   </thead>
-                  <tbody id="dayEndHistoryTableBody" class="divide-y divide-gray-100 font-medium text-gray-700 whitespace-nowrap">
+         <tbody id="dayEndHistoryTableBody" class="divide-y divide-gray-100 font-medium text-gray-700 whitespace-nowrap">
                     <tr><td colspan="7" class="text-center py-10 text-gray-400">කරුණාකර දින පරාසය තෝරා "Load Day-End Reports" බටන් එක ඔබන්න...</td></tr>
                   </tbody>
                 </table>
               </div>
             </div>
 
+          </div>
+
+          <!-- TAB 8: PENDING OFFLINE BILLS & MANUAL SYNC HUB -->
+          <div id="reportSection-pendingOffline" class="hidden space-y-4">
+            <div class="bg-amber-50 border border-amber-300 p-4 rounded-2xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+              <div>
+                <h4 class="font-black text-amber-950 text-sm flex items-center gap-2">
+                  <i class="fa-solid fa-hard-drive text-amber-600"></i> Local DB Pending Offline Bills (Sync වීමට ඉතිරි බිල්)
+                </h4>
+                <p class="text-[11px] text-amber-800 mt-0.5 font-medium">
+                  Internet නැති වෙලාවට Hard Disk එකේ Save වුණු බිල් මෙතැන පෙන්වයි. Internet ආපු ගමන් Auto Firebase එකට යයි (නැත්නම් Manual Sync ඔබන්න).
+                </p>
+              </div>
+              <button type="button" id="btnManualSyncAllOffline" onclick="manualSyncAllOfflineData()" class="bg-blue-600 hover:bg-blue-700 text-white font-black px-5 py-2.5 rounded-xl text-xs shadow-md transition flex items-center gap-2 cursor-pointer whitespace-nowrap">
+                <i class="fa-solid fa-cloud-arrow-up"></i>
+                <span>🔄 Sync All Now (Firebase යවන්න)</span>
+              </button>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="bg-white p-3.5 rounded-2xl border border-amber-200 shadow-sm">
+                <span class="text-[10px] font-bold text-gray-400 uppercase">Pending Invoices</span>
+                <span id="pendingOfflineCountVal" class="text-xl font-black text-amber-700 mt-0.5 block">0 Bills</span>
+              </div>
+              <div class="bg-white p-3.5 rounded-2xl border border-blue-200 shadow-sm">
+                <span class="text-[10px] font-bold text-gray-400 uppercase">Pending Total Amount</span>
+                <span id="pendingOfflineTotalVal" class="text-xl font-black text-blue-700 mt-0.5 block font-mono">Rs. 0.00</span>
+              </div>
+              <div class="bg-white p-3.5 rounded-2xl border border-gray-200 shadow-sm">
+                <span class="text-[10px] font-bold text-gray-400 uppercase">Other Queued Records</span>
+                <span id="pendingOfflineOtherVal" class="text-sm font-black text-gray-700 mt-1 block">Petty: 0 | Att: 0</span>
+              </div>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+              <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                  <thead class="bg-gray-50 text-gray-500 font-bold border-b border-gray-100 whitespace-nowrap">
+                    <tr>
+                      <th class="p-3.5">Invoice # (Source)</th>
+                      <th class="p-3.5">Date & Time</th>
+                      <th class="p-3.5">Order Type / Table</th>
+                      <th class="p-3.5">Method</th>
+                      <th class="p-3.5 text-right">Net Total</th>
+                      <th class="p-3.5">Sync Status / Note</th>
+                    </tr>
+                  </thead>
+                  <tbody id="pendingOfflineTableBody" class="divide-y divide-gray-100 font-medium text-gray-700 whitespace-nowrap">
+                    <tr><td colspan="6" class="text-center py-10 text-gray-400">Sync වීමට ඉතිරි Local DB බිල් කිසිවක් නොමැත (100% Synced).</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -2297,7 +2360,19 @@ visibility: visible;
             
             <form id="printerRoutingForm" class="space-y-4 text-xs font-bold">
               
-          <div class="p-3 bg-indigo-50/60 border border-indigo-200 rounded-xl flex items-center justify-between">
+<!-- 🖥️ Main Counter Print Server PC Identifier -->
+<div class="p-3 bg-emerald-50/70 border border-emerald-300 rounded-xl flex items-center justify-between">
+  <div class="flex items-center gap-2.5">
+    <input type="checkbox" id="setIsMainCounterPc" onchange="toggleMainCounterPcRole(this.checked)" class="w-5 h-5 text-emerald-600 rounded cursor-pointer">
+    <div>
+      <label for="setIsMainCounterPc" class="text-xs font-black text-emerald-950 cursor-pointer">🖥️ මෙම පරිගණකය ප්‍රධාන Counter Print Server PC එකයි (Main PC)</label>
+      <p class="text-[10px] text-emerald-800 font-normal">Waiter KOT/BOT Print කිරීම හා Live Internet Signal යැවීම සිදු කරන්නේ මෙම PC එකෙන් පමණි. (Owner Laptop වල මෙය Off කර තබන්න).</p>
+    </div>
+  </div>
+  <span id="mainPcRoleStatusTag" class="text-[9px] bg-gray-200 text-gray-700 font-extrabold px-2 py-0.5 rounded uppercase">Unset</span>
+</div>
+
+<div class="p-3 bg-indigo-50/60 border border-indigo-200 rounded-xl flex items-center justify-between">
   <div class="flex items-center gap-2.5">
     <input type="checkbox" id="silentPrintEnabled" checked class="w-5 h-5 text-indigo-600 rounded cursor-pointer">
     <div>
@@ -4711,7 +4786,53 @@ visibility: visible;
     });
   };
 </script>
-  <!-- MAIN JS APP MODULE SCRIPT -->
-   <script type="module" src="./app.js"></script>
+  <!-- 🖥️ 1-CLICK MAIN COUNTER PC vs OWNER LAPTOP SELECTION MODAL -->
+<div id="mainPcRoleSelectModal" class="hidden fixed inset-0 bg-black bg-opacity-80 z-50 flex items-center justify-center p-4">
+  <div class="bg-white rounded-3xl w-full max-w-md shadow-2xl border-2 border-blue-500 p-6 space-y-4 text-center">
+    <div class="w-14 h-14 rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center mx-auto text-2xl">
+      <i class="fa-solid fa-desktop"></i>
+    </div>
+    <div>
+      <h3 class="font-black text-gray-800 text-base">මෙය හෝටලයේ ප්‍රධාන Counter PC එකද?</h3>
+      <p class="text-xs text-gray-500 mt-1">
+        Waiter ලා එවන KOT/BOT Orders Print කරන්නේත්, Main PC Online Signal යවන්නේත් ප්‍රධාන Counter PC එකෙන් පමණි.
+      </p>
+    </div>
+    <div class="space-y-2.5 pt-1 text-xs font-black">
+      <button type="button" onclick="selectThisPcRole(true)" class="w-full py-3.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl shadow-md transition flex items-center justify-center gap-2 cursor-pointer">
+        <i class="fa-solid fa-print text-base"></i>
+        <span>🖨️ ඔව්, මෙය ප්‍රධාන Counter PC එකයි (Main PC)</span>
+      </button>
+      <button type="button" onclick="selectThisPcRole(false)" class="w-full py-3.5 px-4 bg-gray-100 hover:bg-gray-200 text-gray-800 border border-gray-300 rounded-2xl transition flex items-center justify-center gap-2 cursor-pointer">
+        <i class="fa-solid fa-laptop text-base text-blue-600"></i>
+        <span>💻 නැත, මෙය Owner / Reports බලන Laptop එකකි</span>
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- 🚫 DAY-END BLOCKED WARNING MODAL (IF LOCAL DB HAS PENDING INVOICES) -->
+<div id="dayEndPendingWarningModal" class="hidden fixed inset-0 bg-black bg-opacity-75 z-50 flex items-center justify-center p-4">
+  <div class="bg-white rounded-3xl w-full max-w-md shadow-2xl border-2 border-red-500 p-6 space-y-4 text-center">
+    <div class="w-14 h-14 rounded-2xl bg-red-100 text-red-600 flex items-center justify-center mx-auto text-2xl">
+      <i class="fa-solid fa-triangle-exclamation"></i>
+    </div>
+    <div>
+      <h3 class="font-black text-red-700 text-base">Day-End (Z-Report) දැමිය නොහැක!</h3>
+      <p id="dayEndPendingWarningText" class="text-xs text-gray-600 mt-1.5 font-semibold leading-relaxed">
+        Local Database එකේ Firebase වෙත Sync නොවුණු බිල් ඇත. Day-End දැමීමට පෙර කරුණාකර ඒවා Cloud වෙත Sync කරන්න.
+      </p>
+    </div>
+    <div class="flex gap-2 pt-2 text-xs font-bold">
+      <button type="button" onclick="document.getElementById('dayEndPendingWarningModal').classList.add('hidden')" class="flex-1 py-2.5 rounded-xl border border-gray-300 text-gray-600 hover:bg-gray-50 cursor-pointer">Close</button>
+      <button type="button" onclick="document.getElementById('dayEndPendingWarningModal').classList.add('hidden'); openPendingOfflineBillsView();" class="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-md cursor-pointer">
+        📦 Pending Bills & Sync
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- MAIN JS APP MODULE SCRIPT -->
+<script type="module" src="./app.js"></script>
 </body>
 </html>
