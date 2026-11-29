@@ -724,24 +724,31 @@ export function linkTableToPos(tableNo) {
       newBillPayload.waiterName = tObj.assignedWaiter;
     }
 
-    erpState.activeBills[matchedBillKey] = newBillPayload;
+const isDesktopPC = !!(window.electronAPI && window.electronAPI.printSilent);
+if (!isDesktopPC) {
+  newBillPayload._isLocalDraft = true;
+}
 
-    if (navigator.onLine && dbRef && setFn && currentTenant) {
-      setFn(dbRef(`tenants/${currentTenant}/activeBills/${matchedBillKey}`), newBillPayload).catch(() => {});
-    }
+erpState.activeBills[matchedBillKey] = newBillPayload;
+
+// Waiter APK එකේදී Order එක Send වන තෙක් Firebase එකේ හිස් Bill Save නොකරයි
+if (isDesktopPC && window.isRealCloudReady && window.isRealCloudReady() && dbRef && setFn && currentTenant) {
+  setFn(dbRef(`tenants/${currentTenant}/activeBills/${matchedBillKey}`), newBillPayload).catch(() => {});
+}
+}
+
+const matchedTableEntry = Object.entries(erpState.tables || {}).find(([id, t]) => {
+  const tNo = extractTableNum(t.tableNo);
+  return tNo === finalTargetNum;
+});
+
+const isDesktopPCNow = !!(window.electronAPI && window.electronAPI.printSilent);
+if (isDesktopPCNow && matchedTableEntry && matchedTableEntry[1].status !== "Occupied") {
+  matchedTableEntry[1].status = "Occupied";
+  if (window.isRealCloudReady && window.isRealCloudReady() && dbRef && updateFn && currentTenant) {
+    updateFn(dbRef(`tenants/${currentTenant}/tables/${matchedTableEntry[0]}`), { status: "Occupied" }).catch(() => {});
   }
-
-  const matchedTableEntry = Object.entries(erpState.tables || {}).find(([id, t]) => {
-    const tNo = extractTableNum(t.tableNo);
-    return tNo === finalTargetNum;
-  });
-
-  if (matchedTableEntry && matchedTableEntry[1].status !== "Occupied") {
-    matchedTableEntry[1].status = "Occupied";
-    if (navigator.onLine && dbRef && updateFn && currentTenant) {
-      updateFn(dbRef(`tenants/${currentTenant}/tables/${matchedTableEntry[0]}`), { status: "Occupied" }).catch(() => {});
-    }
-  }
+}
 
   if (setActiveBillId) setActiveBillId(matchedBillKey);
   if (switchViewFn) switchViewFn("pos");
