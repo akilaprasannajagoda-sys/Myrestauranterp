@@ -93,22 +93,307 @@ export function clearAllFirebaseStreams() {
 }
 window.clearAllFirebaseStreams = clearAllFirebaseStreams;
 
-// 🛡️ PRE-LOAD LOCAL CACHED DATA ON STARTUP
+// 🛡️ PRE-LOAD LOCAL CACHED DATA ON STARTUP (INCLUDING PROFILE, TABLES, RAW ITEMS)
 try {
   const cachedDishes = localStorage.getItem("cached_erp_dishes");
   const cachedCats = localStorage.getItem("cached_erp_dishCategories");
   const cachedEmps = localStorage.getItem("cached_erp_employees");
   const cachedSettings = localStorage.getItem("cached_erp_settings");
   const cachedCustomers = localStorage.getItem("cached_erp_customers");
+  const cachedProfile = localStorage.getItem("cached_erp_profile");
+  const cachedTables = localStorage.getItem("cached_erp_tables");
+  const cachedAreas = localStorage.getItem("cached_erp_areas");
+  const cachedRawItems = localStorage.getItem("cached_erp_rawItems");
+  const cachedActiveBills = localStorage.getItem("cached_erp_activeBills");
   
   if (cachedDishes) erpState.dishes = JSON.parse(cachedDishes);
   if (cachedCats) erpState.dishCategories = JSON.parse(cachedCats);
   if (cachedEmps) erpState.employees = JSON.parse(cachedEmps);
   if (cachedSettings) erpState.settings = JSON.parse(cachedSettings);
   if (cachedCustomers) erpState.customers = JSON.parse(cachedCustomers);
+  if (cachedProfile) setCurrentTenantInfo(JSON.parse(cachedProfile));
+  if (cachedTables) erpState.tables = JSON.parse(cachedTables);
+  if (cachedAreas) erpState.areas = JSON.parse(cachedAreas);
+  if (cachedRawItems) erpState.rawItems = JSON.parse(cachedRawItems);
+  if (cachedActiveBills) erpState.activeBills = JSON.parse(cachedActiveBills);
 } catch (e) {}
 
 let currentStaffPermissions = null;
+
+// 🌐 REAL FIREBASE CONNECTION & SERVER CLOCK ENGINE (IMMUNE TO ROUTER-WITHOUT-INTERNET)
+let isFirebaseConnected = false;
+let serverTimeOffsetMs = 0;
+let lastRealPingOkMs = 0;
+let mainPcHeartbeatTimer = null;
+let isSyncingAllQueues = false;
+
+window._settledOfflineBillKeys = new Set();
+
+export function getServerNowMs() {
+  return Date.now() + serverTimeOffsetMs;
+}
+window.getServerNowMs = getServerNowMs;
+
+export function isMainCounterPC() {
+  return !!(window.electronAPI && window.electronAPI.printSilent && localStorage.getItem("is_main_counter_pc") === "true");
+}
+window.isMainCounterPC = isMainCounterPC;
+
+export function isRealCloudReady() {
+  return !!(navigator.onLine && isFirebaseConnected && authInstance.currentUser);
+}
+window.isRealCloudReady = isRealCloudReady;
+
+// 🖥️ 1-Click Main Counter PC Role Selection
+export function promptMainPcRoleIfUnset() {
+  if (window.electronAPI && window.electronAPI.printSilent) {
+    if (localStorage.getItem("is_main_counter_pc") === null) {
+      document.getElementById("mainPcRoleSelectModal")?.classList.remove("hidden");
+    }
+  }
+}
+
+export function selectThisPcRole(isMain) {
+  localStorage.setItem("is_main_counter_pc", isMain ? "true" : "false");
+  document.getElementById("mainPcRoleSelectModal")?.classList.add("hidden");
+  syncMainPcRoleSettingsUI();
+  if (isMain) {
+    startMainPcHeartbeatLoop();
+    showLiveToast("🖨️ Main Counter PC Set", "මෙම PC එක ප්‍රධාන Counter Print Server ලෙස සැකසිණි.", "success", "fa-print");
+  } else {
+    showLiveToast("💻 Owner / View Laptop Set", "මෙම Laptop එක Reports බලන Client එකක් ලෙස සැකසිණි.", "info", "fa-laptop");
+  }
+}
+window.selectThisPcRole = selectThisPcRole;
+
+export function toggleMainCounterPcRole(checked) {
+  localStorage.setItem("is_main_counter_pc", checked ? "true" : "false");
+  syncMainPcRoleSettingsUI();
+  if (checked) {
+    startMainPcHeartbeatLoop();
+    showLiveToast("🖨️ Main PC Enabled", "මෙම PC එක ප්‍රධාන Counter Print Server ලෙස සක්‍රීය විය.", "success", "fa-print");
+  } else {
+    if (mainPcHeartbeatTimer) { clearInterval(mainPcHeartbeatTimer); mainPcHeartbeatTimer = null; }
+    showLiveToast("💻 View Mode Only", "Waiter KOT Print කිරීම මෙම PC එකෙන් නවත්වන ලදී.", "info", "fa-laptop");
+  }
+}
+window.toggleMainCounterPcRole = toggleMainCounterPcRole;
+
+function syncMainPcRoleSettingsUI() {
+  const cb = document.getElementById("setIsMainCounterPc");
+  const tag = document.getElementById("mainPcRoleStatusTag");
+  const val = localStorage.getItem("is_main_counter_pc");
+  if (cb) cb.checked = (val === "true");
+  if (tag) {
+    if (val === "true") {
+      tag.innerText = "MAIN PC ACTIVE";
+      tag.className = "text-[9px] bg-emerald-600 text-white font-extrabold px-2 py-0.5 rounded uppercase";
+    } else if (val === "false") {
+      tag.innerText = "VIEW LAPTOP";
+      tag.className = "text-[9px] bg-blue-100 text-blue-800 font-extrabold px-2 py-0.5 rounded uppercase";
+    } else {
+      tag.innerText = "UNSET";
+      tag.className = "text-[9px] bg-gray-200 text-gray-700 font-extrabold px-2 py-0.5 rounded uppercase";
+    }
+  }
+}
+
+// 📡 LIVE INTERNET / SIGNAL / PACKAGE HEADER BADGE CONTROLLER
+export function updateHeaderCloudStatusBadge() {
+  const badge = document.getElementById("headerCloudStatusBadge");
+  const dot = document.getElementById("headerCloudStatusDot");
+  const text = document.getElementById("headerCloudStatusText");
+  if (!badge || !dot || !text) return;
+
+  if (!navigator.onLine) {
+    badge.className = "flex items-center gap-1.5 text-[10px] bg-red-100 text-red-800 border border-red-300 px-2.5 py-1 rounded-full font-black animate-pulse";
+    dot.className = "w-2 h-2 rounded-full bg-red-600";
+    text.innerText = "Offline (Local Mode)";
+  } else if (!isFirebaseConnected) {
+    badge.className = "flex items-center gap-1.5 text-[10px] bg-amber-100 text-amber-900 border border-amber-400 px-2.5 py-1 rounded-full font-black animate-pulse";
+    dot.className = "w-2 h-2 rounded-full bg-amber-500";
+    text.innerText = "No Internet / Signal / Package Over";
+  } else if (!authInstance.currentUser) {
+    badge.className = "flex items-center gap-1.5 text-[10px] bg-orange-100 text-orange-900 border border-orange-300 px-2.5 py-1 rounded-full font-black";
+    dot.className = "w-2 h-2 rounded-full bg-orange-500";
+    text.innerText = "Cloud Login Needed";
+  } else {
+    badge.className = "flex items-center gap-1.5 text-[10px] bg-green-50 text-green-700 border border-green-200 px-2.5 py-1 rounded-full font-bold";
+    dot.className = "w-2 h-2 rounded-full bg-green-500 animate-pulse";
+    text.innerText = "Cloud Connected";
+  }
+}
+window.updateHeaderCloudStatusBadge = updateHeaderCloudStatusBadge;
+
+// 📦 UPDATE PENDING SYNC COUNT BADGE (READS HARD DISK VAULT + DEXIE)
+export async function updatePendingSyncBadgeUI() {
+  let pendingInvoices = [];
+  if (currentTenant && window.electronAPI && window.electronAPI.vaultGetInvoices) {
+    try {
+      pendingInvoices = await window.electronAPI.vaultGetInvoices(currentTenant);
+    } catch (e) {}
+  } else if (sharedOfflineDB) {
+    try {
+      pendingInvoices = await sharedOfflineDB.offlineInvoices.where("synced").equals(0).toArray();
+    } catch (e) {}
+  }
+
+  const count = pendingInvoices.length;
+  const headerPill = document.getElementById("headerPendingSyncBadge");
+  const headerText = document.getElementById("headerPendingSyncText");
+  const tabBadge = document.getElementById("repTabPendingCount");
+
+  if (count > 0) {
+    if (headerPill) headerPill.classList.remove("hidden");
+    if (headerText) headerText.innerText = `${count} Pending Sync`;
+    if (tabBadge) {
+      tabBadge.innerText = count;
+      tabBadge.classList.remove("hidden");
+    }
+  } else {
+    if (headerPill) headerPill.classList.add("hidden");
+    if (tabBadge) tabBadge.classList.add("hidden");
+  }
+}
+window.updatePendingSyncBadgeUI = updatePendingSyncBadgeUI;
+
+export function openPendingOfflineBillsView() {
+  switchView("reports");
+  Reports.switchReportTab("pendingOffline");
+}
+window.openPendingOfflineBillsView = openPendingOfflineBillsView;
+
+// 🔄 MASTER SYNC COORDINATOR (RUNS BEFORE ACCEPTING CLOUD SNAPSHOTS)
+export async function syncAllOfflineQueuesSafely() {
+  if (isSyncingAllQueues) return;
+  if (!navigator.onLine || !isFirebaseConnected || !currentTenant) return;
+
+  if (!authInstance.currentUser) {
+    await triggerBackgroundTerminalAuth();
+    if (!authInstance.currentUser) return;
+  }
+
+  isSyncingAllQueues = true;
+  try {
+    // 1. First load settled bill locks & clear settled bills on Firebase
+    if (window.electronAPI && window.electronAPI.vaultGetSettledBills) {
+      const settledList = await window.electronAPI.vaultGetSettledBills(currentTenant);
+      for (const s of settledList) {
+        window._settledOfflineBillKeys.add(s.billKey);
+        try {
+          await remove(ref(dbInstance, `tenants/${currentTenant}/activeBills/${s.billKey}`));
+          for (const tblNumStr of (s.releasedTableNos || [])) {
+            const digits = String(tblNumStr || '').replace(/\D/g, '');
+            const tNum = digits ? parseInt(digits, 10) : null;
+            const matchedTable = Object.entries(erpState.tables || {}).find(([, t]) => {
+              const td = String(t.tableNo || '').replace(/\D/g, '');
+              return td && parseInt(td, 10) === tNum;
+            });
+            if (matchedTable) {
+              await update(ref(dbInstance, `tenants/${currentTenant}/tables/${matchedTable[0]}`), {
+                status: "Available",
+                mergedInto: null,
+                mergedWith: null
+              });
+            }
+          }
+          await window.electronAPI.vaultClearSettledBill({ tenantId: currentTenant, billKey: s.billKey });
+        } catch (e) {}
+      }
+    }
+
+    // 2. Upload any offline-modified open bills on Main PC (prevent overwrite!)
+    if (window.electronAPI && window.electronAPI.vaultGetDirtyBills) {
+      const dirtyList = await window.electronAPI.vaultGetDirtyBills(currentTenant);
+      for (const d of dirtyList) {
+        if (window._settledOfflineBillKeys.has(d.billKey)) {
+          await window.electronAPI.vaultClearDirtyBill({ tenantId: currentTenant, billKey: d.billKey });
+          continue;
+        }
+        try {
+          await set(ref(dbInstance, `tenants/${currentTenant}/activeBills/${d.billKey}`), d.billData);
+          if (d.tableNo) {
+            const matchedTable = Object.entries(erpState.tables || {}).find(([, t]) => String(t.tableNo) === String(d.tableNo));
+            if (matchedTable) {
+              await update(ref(dbInstance, `tenants/${currentTenant}/tables/${matchedTable[0]}`), { status: "Occupied" });
+            }
+          }
+          await window.electronAPI.vaultClearDirtyBill({ tenantId: currentTenant, billKey: d.billKey });
+        } catch (e) {}
+      }
+    }
+
+    // 3. Sync Pending Invoices, Petty Cash & Attendance
+    if (POS && POS.syncOfflineInvoicesToCloud) {
+      await POS.syncOfflineInvoicesToCloud();
+    }
+    if (PettyCash && PettyCash.syncOfflinePettyCashToCloud) {
+      await PettyCash.syncOfflinePettyCashToCloud();
+    }
+    if (Payroll && Payroll.syncOfflineAttendanceToCloud) {
+      await Payroll.syncOfflineAttendanceToCloud();
+    }
+
+    await updatePendingSyncBadgeUI();
+  } finally {
+    isSyncingAllQueues = false;
+  }
+}
+window.syncAllOfflineQueuesSafely = syncAllOfflineQueuesSafely;
+
+// ⚡ 15-SECOND REAL HEARTBEAT FROM MAIN COUNTER PC ONLY
+export function startMainPcHeartbeatLoop() {
+  if (mainPcHeartbeatTimer) {
+    clearInterval(mainPcHeartbeatTimer);
+    mainPcHeartbeatTimer = null;
+  }
+  if (!isMainCounterPC()) return;
+
+  const pingNow = async () => {
+    if (!currentTenant || !isFirebaseConnected || !authInstance.currentUser) {
+      updateHeaderCloudStatusBadge();
+      return;
+    }
+    try {
+      const timeoutP = new Promise((_, rej) => setTimeout(() => rej(new Error("Ping Timeout")), 4000));
+      await Promise.race([
+        update(ref(dbInstance, `tenants/${currentTenant}/systemStatus`), {
+          pcOnline: true,
+          pcLastPing: getServerNowMs(),
+          pcLastPingIso: new Date().toISOString()
+        }),
+        timeoutP
+      ]);
+      lastRealPingOkMs = Date.now();
+      updateHeaderCloudStatusBadge();
+    } catch (e) {
+      isFirebaseConnected = false;
+      updateHeaderCloudStatusBadge();
+    }
+  };
+
+  pingNow();
+  mainPcHeartbeatTimer = setInterval(pingNow, 15000);
+}
+
+// Listen to Firebase Live Connection & Server Clock Offset
+onValue(ref(dbInstance, '.info/serverTimeOffset'), (snap) => {
+  serverTimeOffsetMs = snap.val() || 0;
+});
+
+onValue(ref(dbInstance, '.info/connected'), async (snap) => {
+  isFirebaseConnected = !!snap.val();
+  updateHeaderCloudStatusBadge();
+  if (isFirebaseConnected && currentTenant) {
+    await syncAllOfflineQueuesSafely();
+    if (isMainCounterPC()) {
+      startMainPcHeartbeatLoop();
+    }
+  }
+});
+
+window.addEventListener("offline", updateHeaderCloudStatusBadge);
+setInterval(updateHeaderCloudStatusBadge, 5000);
 
 // 🖨️ AUTO-DETECT WINDOWS PRINTERS INTO SETTINGS
 export async function loadInstalledPrintersToUI() {
@@ -238,29 +523,26 @@ export function switchAuthMode(mode) {
 }
 window.switchAuthMode = switchAuthMode;
 
-// ⚡ SILENT BACKGROUND RE-AUTHENTICATION
+// ⚡ SILENT BACKGROUND RE-AUTHENTICATION (OFFLINE PIN -> AUTO CLOUD AUTH)
 async function triggerBackgroundTerminalAuth() {
   if (!navigator.onLine || authInstance.currentUser) return;
   
   const savedEmail = localStorage.getItem("terminal_auth_email");
   const savedPass = localStorage.getItem("terminal_auth_password");
-
+  
   if (savedEmail && savedPass) {
     try {
       await signInWithEmailAndPassword(authInstance, savedEmail, savedPass);
-      if (currentTenant) {
-        initializeRealtimeDataStreams(currentTenant);
-      }
-      if (POS && POS.syncOfflineInvoicesToCloud) {
-        POS.syncOfflineInvoicesToCloud();
-      }
+      updateHeaderCloudStatusBadge();
     } catch (err) {
       console.warn("Silent background auth pass:", err.message);
+      updateHeaderCloudStatusBadge();
     }
   }
 }
+window.triggerBackgroundTerminalAuth = triggerBackgroundTerminalAuth;
 
-// ⚡ OFFLINE PIN LOGIN HANDLER
+// ⚡ OFFLINE PIN LOGIN HANDLER (PRESERVES HARD DISK SNAPSHOT & AUTO-SYNC SESSION)
 export async function handleOfflinePinSubmit(ev) {
   if (ev) ev.preventDefault();
   const pinIn = document.getElementById("offlinePinInput");
@@ -271,15 +553,41 @@ export async function handleOfflinePinSubmit(ev) {
     pinIn?.focus();
     return;
   }
-
+  
   const pairedTenant = localStorage.getItem("pairedHotelTenantId");
   const pairedHotelName = localStorage.getItem("pairedHotelName") || "Restaurant ERP";
-
+  
   if (!pairedTenant) {
     renderAuthAlert("මෙම පරිගණකය හෝටලයක් සමඟ Pair කර නොමැත. කරුණාකර පළමුව Internet ඇතිව Cloud Login එකෙන් Owner ලෙස ලොග් වන්න.", true);
     return;
   }
-
+  
+  // Restore full Hard Disk snapshot if PC restarted offline
+  if (window.electronAPI && window.electronAPI.vaultGetSnapshot) {
+    try {
+      const snap = await window.electronAPI.vaultGetSnapshot(pairedTenant);
+      if (snap) {
+        if (snap.profile) setCurrentTenantInfo(snap.profile);
+        if (snap.dishes) erpState.dishes = snap.dishes;
+        if (snap.dishCategories) erpState.dishCategories = snap.dishCategories;
+        if (snap.employees) erpState.employees = snap.employees;
+        if (snap.settings) erpState.settings = snap.settings;
+        if (snap.customers) erpState.customers = snap.customers;
+        if (snap.tables) erpState.tables = snap.tables;
+        if (snap.areas) erpState.areas = snap.areas;
+        if (snap.rawItems) erpState.rawItems = snap.rawItems;
+        if (snap.activeBills) erpState.activeBills = snap.activeBills;
+      }
+      const settledList = await window.electronAPI.vaultGetSettledBills(pairedTenant);
+      settledList.forEach(s => {
+        window._settledOfflineBillKeys.add(s.billKey);
+        if (erpState.activeBills && erpState.activeBills[s.billKey]) {
+          delete erpState.activeBills[s.billKey];
+        }
+      });
+    } catch (e) {}
+  }
+  
   let employeesList = Object.values(erpState.employees || {});
   if (employeesList.length === 0) {
     try {
@@ -287,7 +595,7 @@ export async function handleOfflinePinSubmit(ev) {
       if (cached) employeesList = Object.values(JSON.parse(cached));
     } catch (e) {}
   }
-
+  
   let matchedEmp = null;
   for (const e of employeesList) {
     if (await verifyPin(pin, e.password)) {
@@ -295,40 +603,53 @@ export async function handleOfflinePinSubmit(ev) {
       break;
     }
   }
-
+  
   const isInitialSetupUnlock = employeesList.length === 0 && pin === "1234";
-
+  
   if (matchedEmp || isInitialSetupUnlock) {
     sessionStorage.setItem("erp_manual_login_active", "true");
+    sessionStorage.setItem("erp_offline_pin_session", "true");
     const role = matchedEmp ? (matchedEmp.systemRole || matchedEmp.role?.toLowerCase() || "cashier") : "owner";
     const perms = matchedEmp ? matchedEmp.permissions : null;
     const staffName = matchedEmp ? matchedEmp.name : "Admin";
-
+    
     setCurrentTenant(pairedTenant);
-setCurrentUserRole(role);
-localStorage.setItem("current_cashier_name", staffName);
-
-document.getElementById("authScreen")?.classList.add("hidden");
+    setCurrentUserRole(role);
+    localStorage.setItem("current_cashier_name", staffName);
+    
+    document.getElementById("authScreen")?.classList.add("hidden");
     document.getElementById("mainApp")?.classList.remove("hidden");
-
+    
     const sideUser = document.getElementById("sideUserName");
     const sideTen = document.getElementById("sideTenantId");
     const sideHotel = document.getElementById("sideHotelName");
-    if (sideUser) sideUser.innerText = `${staffName} (${navigator.onLine ? '🟢 Online' : '⚡ Offline'})`;
+    if (sideUser) sideUser.innerText = `${staffName} (PIN)`;
     if (sideTen) sideTen.innerText = pairedTenant;
-    if (sideHotel) sideHotel.innerText = pairedHotelName;
-
+    if (sideHotel) sideHotel.innerText = currentTenantInfo?.hotelName || pairedHotelName;
+    
     applyRoleBasedUI(role, perms);
+    POS.renderDishCategoriesFilterUI();
+    POS.renderPOSDishesGrid();
+    Tables.renderAreaFiltersUI();
+    Tables.renderTablesFloorGrid();
+    POS.renderBillTabsBar();
+    POS.syncActiveBillToFormUI();
+    
     startLiveClockWidget();
     resetInactivityTimer();
     loadInstalledPrintersToUI();
-
+    promptMainPcRoleIfUnset();
+    updateHeaderCloudStatusBadge();
+    updatePendingSyncBadgeUI();
+    
     if (navigator.onLine && !authInstance.currentUser) {
       triggerBackgroundTerminalAuth();
     } else if (authInstance.currentUser && currentTenant) {
+      await syncAllOfflineQueuesSafely();
       initializeRealtimeDataStreams(currentTenant);
+      startMainPcHeartbeatLoop();
     }
-
+    
     showLiveToast("⚡ Counter Ready", `${staffName} ලෙස කවුන්ටරය සාර්ථකව විවෘත විය.`, "success", "fa-bolt");
   } else {
     renderAuthAlert("❌ වැරදි PIN අංකයකි! නැවත උත්සාහ කරන්න.", true);
@@ -342,23 +663,24 @@ window.handleOfflinePinSubmit = handleOfflinePinSubmit;
 
 // 🛡️ LOGIN SUBMIT HANDLER
 export async function handleLoginSubmit(ev) {
-  if (ev) ev.preventDefault();
-  const emailVal = document.getElementById("loginEmail")?.value.trim() || "";
-  const passVal = document.getElementById("loginPassword")?.value || "";
-  const submitBtn = document.getElementById("loginBtn");
-  
-  if (!emailVal || !passVal) {
-    renderAuthAlert("කරුණාකර Email සහ Password ඇතුළත් කරන්න.");
-    return;
-  }
-
-  try {
-    if (submitBtn) {
-      submitBtn.disabled = true;
-      submitBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Authenticating...`;
+    if (ev) ev.preventDefault();
+    const emailVal = document.getElementById("loginEmail")?.value.trim() || "";
+    const passVal = document.getElementById("loginPassword")?.value || "";
+    const submitBtn = document.getElementById("loginBtn");
+    
+    if (!emailVal || !passVal) {
+      renderAuthAlert("කරුණාකර Email සහ Password ඇතුළත් කරන්න.");
+      return;
     }
-    sessionStorage.setItem("erp_manual_login_active", "true");
-    const userCred = await signInWithEmailAndPassword(authInstance, emailVal, passVal);
+    
+    try {
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Authenticating...`;
+      }
+      sessionStorage.setItem("erp_manual_login_active", "true");
+      sessionStorage.removeItem("erp_offline_pin_session");
+      const userCred = await signInWithEmailAndPassword(authInstance, emailVal, passVal);
     
     if (userCred.user) {
       localStorage.setItem("terminal_auth_email", emailVal);
@@ -886,22 +1208,28 @@ if (userRole !== "owner" && !userPermissions) {
         } catch (e) {}
       }
 
-      document.getElementById("authScreen")?.classList.add("hidden");
-      document.getElementById("mainApp")?.classList.remove("hidden");
-      const sideUser = document.getElementById("sideUserName");
-      const sideTen = document.getElementById("sideTenantId");
-      if (sideUser) sideUser.innerText = uData.ownerName || activeUser.email;
-      if (sideTen) sideTen.innerText = uData.tenantId;
+const isBgOfflinePinAuth = sessionStorage.getItem("erp_offline_pin_session") === "true";
 
-      applyRoleBasedUI(userRole, userPermissions);
-      initializeRealtimeDataStreams(uData.tenantId);
-      startLiveClockWidget();
-      resetInactivityTimer();
-      loadInstalledPrintersToUI();
+if (!isBgOfflinePinAuth) {
+  document.getElementById("authScreen")?.classList.add("hidden");
+  document.getElementById("mainApp")?.classList.remove("hidden");
+  const sideUser = document.getElementById("sideUserName");
+  const sideTen = document.getElementById("sideTenantId");
+  if (sideUser) sideUser.innerText = uData.ownerName || activeUser.email;
+  if (sideTen) sideTen.innerText = uData.tenantId;
+  
+  applyRoleBasedUI(userRole, userPermissions);
+  startLiveClockWidget();
+  resetInactivityTimer();
+  loadInstalledPrintersToUI();
+  promptMainPcRoleIfUnset();
+}
 
-      if (navigator.onLine) {
-        POS.syncOfflineInvoicesToCloud();
-      }
+updateHeaderCloudStatusBadge();
+await syncAllOfflineQueuesSafely();
+initializeRealtimeDataStreams(uData.tenantId);
+startMainPcHeartbeatLoop();
+updatePendingSyncBadgeUI();
     } catch (err) {
       console.error("Auth state error:", err);
       if (!navigator.onLine && localStorage.getItem("pairedHotelTenantId")) {
@@ -930,18 +1258,19 @@ setInterval(() => {
   if (navigator.onLine && currentTenant) {
     if (!authInstance.currentUser) {
       triggerBackgroundTerminalAuth();
-    } else {
-      POS.syncOfflineInvoicesToCloud();
+    } else if (isFirebaseConnected) {
+      syncAllOfflineQueuesSafely();
     }
   }
-}, 45000);
+}, 25000);
 
 window.addEventListener("online", () => {
+  updateHeaderCloudStatusBadge();
   showLiveToast("🌐 Internet Connected", "සම්බන්ධතාවය යථා තත්ත්වයට පත් විය. Cloud Sync වෙමින් පවතී...", "info", "fa-wifi");
   if (!authInstance.currentUser && currentTenant) {
     triggerBackgroundTerminalAuth();
-  } else if (currentTenant) {
-    POS.syncOfflineInvoicesToCloud();
+  } else if (currentTenant && isFirebaseConnected) {
+    syncAllOfflineQueuesSafely();
   }
 });
 
@@ -987,9 +1316,13 @@ function initializeRealtimeDataStreams(tenantId) {
   const basePath = `tenants/${tenantId}`;
 
   // 1. Profile
-  const unsubProfile = onValue(ref(dbInstance, `${basePath}/profile`), (snapshot) => {
-    const prof = snapshot.val() || {};
-    setCurrentTenantInfo(prof);
+const unsubProfile = onValue(ref(dbInstance, `${basePath}/profile`), (snapshot) => {
+      const prof = snapshot.val() || {};
+      setCurrentTenantInfo(prof);
+      try { localStorage.setItem("cached_erp_profile", JSON.stringify(prof)); } catch (e) {}
+      if (window.electronAPI && window.electronAPI.vaultSaveSnapshot) {
+        window.electronAPI.vaultSaveSnapshot({ tenantId, nodeKey: "profile", data: prof });
+      }
     const titleStr = prof.hotelName || "My Restaurant";
     
     const sideH = document.getElementById("sideHotelName");
@@ -1088,12 +1421,16 @@ if (prof.logo) {
   activeFirebaseUnsubscribers.push(unsubRawCat);
 
   // 6. Raw Items
-  const unsubRawItems = onValue(ref(dbInstance, `${basePath}/rawItems`), (snapshot) => {
-    erpState.rawItems = snapshot.val() || {};
-    Inventory.renderRawStockTable();
-    POS.renderPOSDishesGrid();
-  });
-  activeFirebaseUnsubscribers.push(unsubRawItems);
+const unsubRawItems = onValue(ref(dbInstance, `${basePath}/rawItems`), (snapshot) => {
+  erpState.rawItems = snapshot.val() || {};
+  try { localStorage.setItem("cached_erp_rawItems", JSON.stringify(erpState.rawItems)); } catch (e) {}
+  if (window.electronAPI && window.electronAPI.vaultSaveSnapshot) {
+    window.electronAPI.vaultSaveSnapshot({ tenantId, nodeKey: "rawItems", data: erpState.rawItems });
+  }
+  Inventory.renderRawStockTable();
+  POS.renderPOSDishesGrid();
+});
+activeFirebaseUnsubscribers.push(unsubRawItems);
 
   // 6.1 Store Issues
   const recentStoreIssuesQuery = query(ref(dbInstance, `${basePath}/storeIssues`), limitToLast(40));
@@ -1117,41 +1454,49 @@ if (prof.logo) {
   activeFirebaseUnsubscribers.push(unsubWastage);
 
   // 7. Floor Areas
-  const unsubAreas = onValue(ref(dbInstance, `${basePath}/areas`), (snapshot) => {
-    erpState.areas = snapshot.val() || {};
-    Tables.renderAreaFiltersUI();
-    Tables.renderAreaListModalUI();
-    Tables.populateTableAreaDropdown();
-  });
-  activeFirebaseUnsubscribers.push(unsubAreas);
+const unsubAreas = onValue(ref(dbInstance, `${basePath}/areas`), (snapshot) => {
+  erpState.areas = snapshot.val() || {};
+  try { localStorage.setItem("cached_erp_areas", JSON.stringify(erpState.areas)); } catch (e) {}
+  if (window.electronAPI && window.electronAPI.vaultSaveSnapshot) {
+    window.electronAPI.vaultSaveSnapshot({ tenantId, nodeKey: "areas", data: erpState.areas });
+  }
+  Tables.renderAreaFiltersUI();
+  Tables.renderAreaListModalUI();
+  Tables.populateTableAreaDropdown();
+});
+activeFirebaseUnsubscribers.push(unsubAreas);
 
-  // 8. Tables
-  const unsubTables = onValue(ref(dbInstance, `${basePath}/tables`), (snapshot) => {
-    erpState.tables = snapshot.val() || {};
-    Tables.renderTablesFloorGrid();
-  });
-  activeFirebaseUnsubscribers.push(unsubTables);
+// 8. Tables
+const unsubTables = onValue(ref(dbInstance, `${basePath}/tables`), (snapshot) => {
+  erpState.tables = snapshot.val() || {};
+  try { localStorage.setItem("cached_erp_tables", JSON.stringify(erpState.tables)); } catch (e) {}
+  if (window.electronAPI && window.electronAPI.vaultSaveSnapshot) {
+    window.electronAPI.vaultSaveSnapshot({ tenantId, nodeKey: "tables", data: erpState.tables });
+  }
+  Tables.renderTablesFloorGrid();
+});
+activeFirebaseUnsubscribers.push(unsubTables);
 
-  // 9. Kitchen Orders
-  const recentKitchenQuery = query(ref(dbInstance, `${basePath}/kitchenOrders`), limitToLast(25));
-  const unsubKitchen = onValue(recentKitchenQuery, (snapshot) => {
-    const prevOrders = erpState.kitchenOrders || {};
-    erpState.kitchenOrders = snapshot.val() || {};
-    KDS.renderKDSOrdersGrid();
-    
-    const currentOrders = erpState.kitchenOrders;
-    
-    if (Object.keys(currentOrders).length > Object.keys(prevOrders).length) {
-      triggerAudioAlert("newOrder");
-    }
-    
-    if (window.electronAPI && window.electronAPI.printSilent) {
-      Object.entries(currentOrders).forEach(([orderId, orderData]) => {
-        if (orderData && orderData.status === "Cooking" && orderData.isPrinted === false) {
-          POS.handleIncomingCloudPrint(orderId, orderData);
-        }
-      });
-    }
+// 9. Kitchen Orders (Accepts both PendingPrint & Cooking, runs ONLY on designated Main PC!)
+const recentKitchenQuery = query(ref(dbInstance, `${basePath}/kitchenOrders`), limitToLast(25));
+const unsubKitchen = onValue(recentKitchenQuery, (snapshot) => {
+      const prevOrders = erpState.kitchenOrders || {};
+      erpState.kitchenOrders = snapshot.val() || {};
+      KDS.renderKDSOrdersGrid();
+      
+      const currentOrders = erpState.kitchenOrders;
+      
+      if (Object.keys(currentOrders).length > Object.keys(prevOrders).length) {
+        triggerAudioAlert("newOrder");
+      }
+      
+      if (isMainCounterPC()) {
+        Object.entries(currentOrders).forEach(([orderId, orderData]) => {
+          if (orderData && (orderData.status === "PendingPrint" || orderData.status === "Cooking") && orderData.isPrinted === false) {
+            POS.handleIncomingCloudPrint(orderId, orderData);
+          }
+        });
+      }
     
     Object.keys(currentOrders).forEach(k => {
       if (currentOrders[k].status === "Ready" && prevOrders[k] && prevOrders[k].status === "Cooking") {
@@ -1197,8 +1542,8 @@ if (prof.logo) {
   });
   activeFirebaseUnsubscribers.push(unsubGrns);
 
-  // 13. Invoices (With Realtime Service Charge Report Support)
-  const recentInvoicesQuery = query(ref(dbInstance, `${basePath}/invoices`), limitToLast(30));
+  // 13. Invoices (With Realtime Service Charge Report Support - Expanded Limit for Z-Report)
+const recentInvoicesQuery = query(ref(dbInstance, `${basePath}/invoices`), limitToLast(250));
   const unsubInvoices = onValue(recentInvoicesQuery, (snapshot) => {
     const fromVal = document.getElementById("repFromDate")?.value;
     const toVal = document.getElementById("repToDate")?.value;
@@ -1299,46 +1644,66 @@ if (prof.logo) {
   });
   activeFirebaseUnsubscribers.push(unsubHandovers);
 
-  // 19. Active Bills
-  const unsubActiveBills = onValue(ref(dbInstance, `${basePath}/activeBills`), (snapshot) => {
-    erpState.activeBills = snapshot.val() || {};
-    const billKeys = Object.keys(erpState.activeBills);
+// 19. Active Bills (Protects Offline-Settled Bills from Resurrecting!)
+const unsubActiveBills = onValue(ref(dbInstance, `${basePath}/activeBills`), (snapshot) => {
+  const incomingBills = snapshot.val() || {};
+  
+  // Remove any bill already settled locally in Hard Disk Vault
+  if (window._settledOfflineBillKeys && window._settledOfflineBillKeys.size > 0) {
+    window._settledOfflineBillKeys.forEach(k => {
+      if (incomingBills[k]) delete incomingBills[k];
+    });
+  }
+  
+  erpState.activeBills = incomingBills;
+  try { localStorage.setItem("cached_erp_activeBills", JSON.stringify(erpState.activeBills)); } catch (e) {}
+  if (window.electronAPI && window.electronAPI.vaultSaveSnapshot) {
+    window.electronAPI.vaultSaveSnapshot({ tenantId, nodeKey: "activeBills", data: erpState.activeBills });
+  }
+  
+  const billKeys = Object.keys(erpState.activeBills);
+  
+  if (billKeys.length === 0) {
+    const initialKey = "bill_" + Date.now();
+    set(ref(dbInstance, `${basePath}/activeBills/${initialKey}`), {
+      name: "Bill #1",
+      orderType: "Dine-in",
+      tableNo: "",
+      waiterName: "",
+      cart: [],
+      selectedPayMethod: "cash",
+      updatedAt: new Date().toISOString()
+    });
+    setActiveBillId(initialKey);
+    return;
+  }
+  
+  if (!erpState.activeBills[activeBillId]) {
+    setActiveBillId(billKeys[0]);
+  }
+  
+  POS.renderBillTabsBar();
+  POS.syncActiveBillToFormUI();
+});
+activeFirebaseUnsubscribers.push(unsubActiveBills);
 
-    if (billKeys.length === 0) {
-      const initialKey = "bill_" + Date.now();
-      set(ref(dbInstance, `${basePath}/activeBills/${initialKey}`), {
-        name: "Bill #1",
-        orderType: "Dine-in",
-        tableNo: "",
-        waiterName: "",
-        cart: [],
-        selectedPayMethod: "cash",
-        updatedAt: new Date().toISOString()
-      });
-      setActiveBillId(initialKey);
-      return;
-    }
+// 19.5 Live Main PC System Status Stream (Read by Waiter APKs)
+const unsubSystemStatus = onValue(ref(dbInstance, `${basePath}/systemStatus`), (snapshot) => {
+  erpState.systemStatus = snapshot.val() || {};
+});
+activeFirebaseUnsubscribers.push(unsubSystemStatus);
 
-    if (!erpState.activeBills[activeBillId]) {
-      setActiveBillId(billKeys[0]);
-    }
-
-    POS.renderBillTabsBar();
-    POS.syncActiveBillToFormUI();
-  });
-  activeFirebaseUnsubscribers.push(unsubActiveBills);
-
-  // 20. Heartbeat & SaaS Subscription
-  const sendHeartbeat = () => {
-    if (currentTenant && dbRef && navigator.onLine) {
-      update(ref(dbInstance, `tenants/${currentTenant}/subscription`), {
-        lastHeartbeat: new Date().toISOString()
-      }).catch(() => {});
-    }
-  };
-  sendHeartbeat();
-  setInterval(sendHeartbeat, 180000);
-
+// 20. Heartbeat & SaaS Subscription
+startMainPcHeartbeatLoop();
+const sendHeartbeat = () => {
+  if (currentTenant && dbRef && isFirebaseConnected && authInstance.currentUser) {
+    update(ref(dbInstance, `tenants/${currentTenant}/subscription`), {
+      lastHeartbeat: new Date().toISOString()
+    }).catch(() => {});
+  }
+};
+sendHeartbeat();
+setInterval(sendHeartbeat, 180000);
   if (!erpState.subscription) erpState.subscription = {};
 
   const unsubStatus = onValue(ref(dbInstance, `${basePath}/subscription/status`), (snapshot) => {
@@ -1536,6 +1901,7 @@ function startLiveClockWidget() {
 
 // 🖨️ SYNC SETTINGS UI
 function syncSettingsUI() {
+  syncMainPcRoleSettingsUI();
   const setPaper = document.getElementById("setPaperWidth");
   if (setPaper) setPaper.value = erpState.settings?.paperWidth || "80mm";
 
