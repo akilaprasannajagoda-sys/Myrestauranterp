@@ -10,6 +10,7 @@
 // 🚫 100% GHOST-CUSTOMER IMMUNE PERSISTENCE ENGINE
 // ==========================================================================
 
+import { get, onValue } from './vendor/firebase.bundle.js';
 import { erpState, currentTenant, currentTenantInfo, activeBillId, setActiveBillId, currentCategoryFilter, setCurrentCategoryFilter } from './state.js';
 import { showLiveToast, sendInvoiceViaWhatsApp, showCustomInputModal, getLocalDateString } from './utils.js';
 import { convertRecipeQtyToBaseUnit, getDishStationTarget } from './menu.js';
@@ -226,17 +227,30 @@ export async function persistActiveBillToCloud(updatedObj) {
   Object.assign(erpState.activeBills[activeBillId], updatedObj, {
     updatedAt: new Date().toISOString()
   });
-
+  
   if (!currentTenant || !activeBillId || !dbRef || !updateFn) return;
-  if (navigator.onLine && isAuthReady()) {
+  
+  const isDesktopPC = !!(window.electronAPI && window.electronAPI.printSilent);
+  const billSnapshot = { ...erpState.activeBills[activeBillId] };
+  delete billSnapshot._isLocalDraft;
+  
+  if (window.isRealCloudReady && window.isRealCloudReady()) {
     try {
-      updateFn(dbRef(`tenants/${currentTenant}/activeBills/${activeBillId}`), {
-        ...updatedObj,
-        updatedAt: new Date().toISOString()
-      }).catch(() => {});
+      const cleanPatch = { ...updatedObj, updatedAt: new Date().toISOString() };
+      delete cleanPatch._isLocalDraft;
+      updateFn(dbRef(`tenants/${currentTenant}/activeBills/${activeBillId}`), cleanPatch).catch(() => {});
     } catch (err) {
       console.warn("Active bill sync queued offline:", err.message);
     }
+  } else if (isDesktopPC && window.electronAPI && window.electronAPI.vaultSaveDirtyBill) {
+    // Main PC එක Offline වෙලාවක Open Bill එකකට කෑම දැම්මොත් Hard Disk Vault එකේ ආරක්ෂා කරයි
+    window.electronAPI.vaultSaveDirtyBill({
+      tenantId: currentTenant,
+      billKey: activeBillId,
+      billData: billSnapshot,
+      tableNo: billSnapshot.tableNo || "",
+      updatedAt: new Date().toISOString()
+    }).catch(() => {});
   }
 }
 
@@ -690,21 +704,23 @@ export async function addDishToActiveCart(dishId, dish) {
     });
   }
 
-  currentBill.cart = cartList;
-  renderCartItemsUI();
-  recalculateCartTotalsUI();
-  renderBillTabsBar();
+currentBill.cart = cartList;
+renderCartItemsUI();
+recalculateCartTotalsUI();
+renderBillTabsBar();
 
+const isDesktopPC = !!(window.electronAPI && window.electronAPI.printSilent);
+if (isDesktopPC) {
   persistActiveBillToCloud({ cart: cartList });
-
-  if (currentBill.tableNo && dbRef && updateFn && currentTenant && navigator.onLine && isAuthReady()) {
+  if (currentBill.tableNo && dbRef && updateFn && currentTenant && window.isRealCloudReady && window.isRealCloudReady()) {
     const matchedTable = Object.entries(erpState.tables || {}).find(([id, t]) => t.tableNo === currentBill.tableNo);
     if (matchedTable) {
       updateFn(dbRef(`tenants/${currentTenant}/tables/${matchedTable[0]}`), { status: "Occupied" }).catch(() => {});
     }
   }
+}
 
-  syncLiveCustomerDisplay();
+syncLiveCustomerDisplay();
 }
 
 // 🛡️ KDS (KITCHEN DISPLAY) REALTIME CANCELLATION SYNC HELPER
@@ -833,18 +849,22 @@ export async function changeCartQty(dishId, stepDelta) {
       targetItem.qty = newQty;
       targetItem.sentQty = Math.min(sentQty, newQty);
     }
-  } else if (stepDelta > 0) {
-    // 🛡️ අවස්ථාව 3: Qty එක වැඩි කිරීම
-    targetItem.qty = currentQty + stepDelta;
-  }
+} else if (stepDelta > 0) {
+  // 🛡️ අවස්ථාව 3: Qty එක වැඩි කිරීම
+  targetItem.qty = currentQty + stepDelta;
+}
 
-  currentBill.cart = cartList;
-  renderCartItemsUI();
-  recalculateCartTotalsUI();
-  renderBillTabsBar();
+currentBill.cart = cartList;
+renderCartItemsUI();
+recalculateCartTotalsUI();
+renderBillTabsBar();
 
+const isDesktopPC = !!(window.electronAPI && window.electronAPI.printSilent);
+const wasSentItemVoided = (stepDelta < 0 && unsentQty === 0 && sentQty > 0);
+if (isDesktopPC || wasSentItemVoided) {
   persistActiveBillToCloud({ cart: cartList });
-  syncLiveCustomerDisplay();
+}
+syncLiveCustomerDisplay();
 }
 
 export async function updateCartItemNote(dishId) {
@@ -1313,7 +1333,7 @@ if (itemsContainer) {
   }
 
   const rawText = formatStationOrderTicket(payload, ticketType);
-  await sendDirectSilentPrint(targetPrinter, rawText, "kotPrintModal");
+return await sendDirectSilentPrint(targetPrinter, rawText, "kotPrintModal");
 }
 
 // 🖨️ SMART STATION ORDER SENDER
@@ -1374,155 +1394,307 @@ export async function sendOrderToKitchen(forceReprintAll = false) {
     barItemsToPrint = deltaBarItems;
   }
   
+  // 🛡️ Reject ONLY newly added unsent items on failure (keeps earlier sent items safe!)
+  function revertOnlyUnsentItems(bill) {
+    if (!bill || !Array.isArray(bill.cart)) return;
+    const kept = [];
+    bill.cart.forEach(it => {
+      const sent = parseInt(it.sentQty) || 0;
+      if (sent > 0) kept.push({ ...it, qty: sent });
+    });
+    bill.cart = kept;
+    renderCartItemsUI();
+    recalculateCartTotalsUI();
+    renderBillTabsBar();
+  }
+
   const isDesktopPrinterHost = !!(window.electronAPI && window.electronAPI.printSilent);
-  
+  const btnKOT = document.getElementById("btnSendKitchen");
+
   try {
     const activeStaffName = currentBill.waiterName || localStorage.getItem("current_cashier_name") || "Staff";
 
-if (totalDeltaCount > 0) {
-  const allNewItems = [...deltaKitchenItems, ...deltaBarItems];
-  const kotTicket = {
-    billKey: activeBillId,
-    orderType: currentBill.orderType || "Dine-in",
-    tableNo: currentBill.tableNo || "N/A",
-    waiterName: activeStaffName,
-    cashierName: activeStaffName,
-    items: allNewItems,
-    timestamp: new Date().toISOString(),
-    status: "Cooking",
-    isPrinted: isDesktopPrinterHost ? true : false
-  };
-      
-      currentBill.cart = updatedCart;
-      renderCartItemsUI();
-      
-      let sentViaLan = false;
+    // ======================================================================
+    // 📱 MOBILE / WAITER APK PATH: STRICT MAIN PC INTERNET + 6s PRINT ACK
+    // ======================================================================
+    if (!isDesktopPrinterHost && !forceReprintAll && totalDeltaCount > 0) {
+      if (!(window.isRealCloudReady && window.isRealCloudReady()) || !dbRef || !pushFn || !currentTenant) {
+        revertOnlyUnsentItems(currentBill);
+        showLiveToast("❌ Internet සම්බන්ධතාවය නැත", "ඔබගේ Device එකේ හෝ Cloud සම්බන්ධතාවය පරීක්ෂා කර නැවත Order එක දමන්න.", "warning", "fa-wifi");
+        return;
+      }
 
-      // 📡 1. MOBILE APK OFFLINE LOCAL LAN DIRECT PRINT (FAST 1.2S TIMEOUT)
-      if (!isDesktopPrinterHost) {
-        const targetCashierIp = localStorage.getItem("cashier_lan_ip") || "192.168.8.100";
-        if (targetCashierIp) {
-          try {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 1200);
-            const res = await fetch(`http://${targetCashierIp}:8085/api/kot`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(kotTicket),
-              signal: controller.signal
-            });
-            clearTimeout(timeoutId);
+      // 1. Fresh Heartbeat Check (Using Firebase Server Clock — immune to wrong phone clocks!)
+      let sysStatus = erpState.systemStatus || {};
+      try {
+        const sSnap = await Promise.race([
+          get(dbRef(`tenants/${currentTenant}/systemStatus`)),
+          new Promise((_, rej) => setTimeout(() => rej(new Error("Status Timeout")), 3000))
+        ]);
+        if (sSnap && sSnap.exists()) sysStatus = sSnap.val();
+      } catch (e) {}
 
-            if (res.ok) {
-              sentViaLan = true;
-              showLiveToast("🖨️ Wi-Fi Print Sent", `Table ${kotTicket.tableNo} ඇණවුම Cashier Printer එකට Local Wi-Fi හරහා යවන ලදී.`, "kitchen", "fa-print");
-            }
-          } catch (err) {
-            console.warn("Local Wi-Fi unreachable, will rely on Cloud sync:", err.message);
+      const serverNow = window.getServerNowMs ? window.getServerNowMs() : Date.now();
+      const pingAgeMs = serverNow - parseFloat(sysStatus.pcLastPing || 0);
+
+      if (!sysStatus.pcOnline || pingAgeMs > 35000) {
+        revertOnlyUnsentItems(currentBill);
+        showLiveToast(
+          "❌ Main PC එකට Internet නැත!",
+          "ප්‍රධාන PC එකට Internet නොමැත (හෝ PC එක Off කර ඇත). කරුණාකර Main PC එකට Hotspot / Internet සම්බන්ධ කර නැවත Order එක දමන්න.",
+          "warning",
+          "fa-triangle-exclamation"
+        );
+        return;
+      }
+
+      // 2. Push PendingPrint KOT & Wait up to 6.5 Seconds for Main PC Print Confirmation!
+      const allNewItems = [...deltaKitchenItems, ...deltaBarItems];
+      const pendingKotPayload = {
+        billKey: activeBillId,
+        orderType: currentBill.orderType || "Dine-in",
+        tableNo: currentBill.tableNo || "N/A",
+        waiterName: activeStaffName,
+        cashierName: activeStaffName,
+        items: allNewItems,
+        timestamp: new Date().toISOString(),
+        createdAtServerMs: serverNow,
+        status: "PendingPrint",
+        isPrinted: false,
+        printError: ""
+      };
+
+      if (btnKOT) {
+        btnKOT.disabled = true;
+        btnKOT.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Printing on PC...`;
+      }
+
+      let kotRef = null;
+      try {
+        kotRef = await Promise.race([
+          pushFn(dbRef(`tenants/${currentTenant}/kitchenOrders`), pendingKotPayload),
+          new Promise((_, rej) => setTimeout(() => rej(new Error("Upload Timeout")), 4000))
+        ]);
+      } catch (pushErr) {
+        revertOnlyUnsentItems(currentBill);
+        if (btnKOT) btnKOT.innerHTML = `<i class="fa-solid fa-bell-concierge"></i> Send Kitchen`;
+        showLiveToast("❌ Main PC එකට යැවීම අසාර්ථකයි", "Internet සම්බන්ධතාවය දුර්වලයි. නැවත උත්සාහ කරන්න.", "warning", "fa-wifi");
+        return;
+      }
+
+      const ackResult = await new Promise((resolve) => {
+        let finished = false;
+        let unsubAck = null;
+
+        const timer = setTimeout(() => {
+          if (!finished) {
+            finished = true;
+            if (unsubAck) try { unsubAck(); } catch (e) {}
+            resolve({ ok: false, reason: "timeout" });
           }
+        }, 6500);
+
+        unsubAck = onValue(dbRef(`tenants/${currentTenant}/kitchenOrders/${kotRef.key}`), (snap) => {
+          const val = snap.val();
+          if (!val || finished) return;
+          if (val.isPrinted === true) {
+            finished = true;
+            clearTimeout(timer);
+            if (unsubAck) try { unsubAck(); } catch (e) {}
+            resolve({ ok: true });
+          } else if (val.printError) {
+            finished = true;
+            clearTimeout(timer);
+            if (unsubAck) try { unsubAck(); } catch (e) {}
+            resolve({ ok: false, reason: "printer", error: val.printError });
+          }
+        });
+      });
+
+      if (btnKOT) btnKOT.innerHTML = `<i class="fa-solid fa-bell-concierge"></i> Send Kitchen`;
+
+      if (!ackResult.ok) {
+        // Abort KOT on Firebase so it NEVER prints late!
+        if (kotRef && kotRef.key && updateFn) {
+          updateFn(dbRef(`tenants/${currentTenant}/kitchenOrders/${kotRef.key}`), { status: "Aborted" }).catch(() => {});
+        }
+        revertOnlyUnsentItems(currentBill);
+        if (ackResult.reason === "printer") {
+          showLiveToast("🖨️ Main PC Printer දෝෂයකි", `Main PC එකේ Printer එක ක්‍රියාත්මක නැත (${ackResult.error}). Printer පරීක්ෂා කර නැවත Order එක දමන්න.`, "warning", "fa-print");
+        } else {
+          showLiveToast("❌ Main PC එකට Internet නැත!", "Main PC එකෙන් KOT/BOT Print වීම තහවුරු වුණේ නැත. Main PC එකට Internet / Hotspot සම්බන්ධ කර නැවත Order එක දමන්න.", "warning", "fa-triangle-exclamation");
+        }
+        return;
+      }
+
+      // 3. Print Confirmed! Now safely merge newly sent items into latest activeBill on Firebase!
+      let targetBillKey = activeBillId;
+      let latestBill = null;
+      try {
+        const bSnap = await get(dbRef(`tenants/${currentTenant}/activeBills/${targetBillKey}`));
+        if (bSnap.exists()) latestBill = bSnap.val();
+      } catch (e) {}
+
+      let finalMergedCart = updatedCart;
+      if (latestBill && Array.isArray(latestBill.cart)) {
+        const merged = [...latestBill.cart];
+        allNewItems.forEach(newIt => {
+          const found = merged.find(m => m.dishId === newIt.dishId);
+          if (found) {
+            found.qty = (parseInt(found.qty) || 0) + (parseInt(newIt.qty) || 0);
+            found.sentQty = (parseInt(found.sentQty) || 0) + (parseInt(newIt.qty) || 0);
+            if (newIt.note) found.note = newIt.note;
+          } else {
+            const orig = updatedCart.find(u => u.dishId === newIt.dishId);
+            merged.push({
+              dishId: newIt.dishId,
+              name: newIt.name,
+              price: orig ? orig.price : (erpState.dishes?.[newIt.dishId]?.price || 0),
+              qty: parseInt(newIt.qty) || 1,
+              sentQty: parseInt(newIt.qty) || 1,
+              note: newIt.note || ""
+            });
+          }
+        });
+        finalMergedCart = merged;
+      }
+
+      delete currentBill._isLocalDraft;
+      currentBill.cart = finalMergedCart;
+
+      const billToSave = { ...currentBill };
+      delete billToSave._isLocalDraft;
+      await setFn(dbRef(`tenants/${currentTenant}/activeBills/${targetBillKey}`), {
+        ...billToSave,
+        cart: finalMergedCart,
+        updatedAt: new Date().toISOString()
+      });
+
+      if (currentBill.tableNo && updateFn) {
+        const matchedTable = Object.entries(erpState.tables || {}).find(([, t]) => t.tableNo === currentBill.tableNo);
+        if (matchedTable) {
+          matchedTable[1].status = "Occupied";
+          await updateFn(dbRef(`tenants/${currentTenant}/tables/${matchedTable[0]}`), { status: "Occupied" });
         }
       }
-      
-      // ☁️ 2. CLOUD FIREBASE SYNC
-      if (navigator.onLine && dbRef && currentTenant && isAuthReady()) {
-        const cloudKotTicket = {
-          ...kotTicket,
-          isPrinted: (isDesktopPrinterHost || sentViaLan) ? true : false
-        };
 
+      renderCartItemsUI();
+      renderBillTabsBar();
+      showLiveToast("🔥 Order Printed & Saved!", "KOT/BOT සාර්ථකව Main PC එකෙන් Print වී Table එකට Save විය.", "kitchen", "fa-check");
+      return;
+    }
+
+    // ======================================================================
+    // 🖥️ MAIN PC (CASHIER) PATH: WORKS 100% EVEN OFFLINE ON LOCAL PRINTERS
+    // ======================================================================
+    if (totalDeltaCount > 0) {
+      const allNewItems = [...deltaKitchenItems, ...deltaBarItems];
+      const kotTicket = {
+        billKey: activeBillId,
+        orderType: currentBill.orderType || "Dine-in",
+        tableNo: currentBill.tableNo || "N/A",
+        waiterName: activeStaffName,
+        cashierName: activeStaffName,
+        items: allNewItems,
+        timestamp: new Date().toISOString(),
+        status: "Cooking",
+        isPrinted: true
+      };
+
+      currentBill.cart = updatedCart;
+      renderCartItemsUI();
+
+      if (window.isRealCloudReady && window.isRealCloudReady() && dbRef && currentTenant) {
         if (pushFn) {
-          pushFn(dbRef(`tenants/${currentTenant}/kitchenOrders`), cloudKotTicket).catch(() => {});
+          pushFn(dbRef(`tenants/${currentTenant}/kitchenOrders`), kotTicket).catch(() => {});
         }
         if (currentBill.tableNo && updateFn) {
-          const matchedTable = Object.entries(erpState.tables || {}).find(([id, t]) => t.tableNo === currentBill.tableNo);
+          const matchedTable = Object.entries(erpState.tables || {}).find(([, t]) => t.tableNo === currentBill.tableNo);
           if (matchedTable) {
+            matchedTable[1].status = "Occupied";
             updateFn(dbRef(`tenants/${currentTenant}/tables/${matchedTable[0]}`), { status: "Occupied" }).catch(() => {});
           }
         }
-        persistActiveBillToCloud({ cart: updatedCart });
-      } else {
-        try {
-          localStorage.setItem("cached_erp_activeBills", JSON.stringify(erpState.activeBills));
-        } catch (e) {}
+      } else if (currentBill.tableNo) {
+        const matchedTable = Object.entries(erpState.tables || {}).find(([, t]) => t.tableNo === currentBill.tableNo);
+        if (matchedTable) matchedTable[1].status = "Occupied";
       }
+
+      persistActiveBillToCloud({ cart: updatedCart });
     }
-    
+
     if (!isDesktopPrinterHost && !forceReprintAll) {
       showLiveToast("🔥 Order Sent", "ඇණවුම සාර්ථකව කුස්සියට සහ බාර් එකට යවන ලදී.", "kitchen", "fa-fire-burner");
       return;
     }
-    
-    // 🖥️ 3. DESKTOP LOCAL SILENT PRINT QUEUE
+
+    // 🖥️ DESKTOP LOCAL SILENT PRINT QUEUE
     enqueuePrintJob(async () => {
       const pr = erpState.settings?.printers || {};
       const kitchenPrinter = (pr.p2?.device || pr.p1?.device || "").trim();
       const barPrinter = (pr.p3?.device || pr.p1?.device || "").trim();
       const isSinglePrinterSetup = (!barPrinter || !kitchenPrinter || barPrinter.toLowerCase() === kitchenPrinter.toLowerCase());
-      
+
       let printedSummary = [];
-      
-    const currentStaffForSlip = currentBill.waiterName || localStorage.getItem("current_cashier_name") || "Staff";
+      const currentStaffForSlip = currentBill.waiterName || localStorage.getItem("current_cashier_name") || "Staff";
 
-if (kitchenItemsToPrint.length > 0) {
-  const kitchenPayload = {
-    tableNo: currentBill.tableNo || "N/A",
-    orderType: currentBill.orderType || "Dine-in",
-    waiterName: currentStaffForSlip,
-    cashierName: currentStaffForSlip,
-    items: kitchenItemsToPrint,
-    timestamp: new Date().toISOString()
-  };
-  
-  await dispatchStationPrintSlip(kitchenPrinter, kitchenPayload, "KOT");
-  printedSummary.push(`KOT (Kitchen: ${kitchenItemsToPrint.length})`);
-  
-  if (isSinglePrinterSetup && barItemsToPrint.length > 0) {
-    await new Promise(resolve => setTimeout(resolve, 500));
-  }
-}
+      if (kitchenItemsToPrint.length > 0) {
+        const kitchenPayload = {
+          tableNo: currentBill.tableNo || "N/A",
+          orderType: currentBill.orderType || "Dine-in",
+          waiterName: currentStaffForSlip,
+          cashierName: currentStaffForSlip,
+          items: kitchenItemsToPrint,
+          timestamp: new Date().toISOString()
+        };
+        await dispatchStationPrintSlip(kitchenPrinter, kitchenPayload, "KOT");
+        printedSummary.push(`KOT (Kitchen: ${kitchenItemsToPrint.length})`);
+        if (isSinglePrinterSetup && barItemsToPrint.length > 0) {
+          await new Promise(resolve => setTimeout(resolve, 500));
+        }
+      }
 
-if (barItemsToPrint.length > 0) {
-  const barPayload = {
-    tableNo: currentBill.tableNo || "N/A",
-    orderType: currentBill.orderType || "Dine-in",
-    waiterName: currentStaffForSlip,
-    cashierName: currentStaffForSlip,
-    items: barItemsToPrint,
-    timestamp: new Date().toISOString()
-  };
-        
+      if (barItemsToPrint.length > 0) {
+        const barPayload = {
+          tableNo: currentBill.tableNo || "N/A",
+          orderType: currentBill.orderType || "Dine-in",
+          waiterName: currentStaffForSlip,
+          cashierName: currentStaffForSlip,
+          items: barItemsToPrint,
+          timestamp: new Date().toISOString()
+        };
         await dispatchStationPrintSlip(barPrinter, barPayload, "BOT");
         printedSummary.push(`BOT (Bar: ${barItemsToPrint.length})`);
       }
-      
+
       if (printedSummary.length > 0) {
         showLiveToast("🖨️ Orders Printed", `${printedSummary.join(" & ")} සාර්ථකව මුද්‍රණය විය!`, "kitchen", "fa-print");
       }
     });
     
   } catch (err) {
+    if (btnKOT) btnKOT.innerHTML = `<i class="fa-solid fa-bell-concierge"></i> Send Kitchen`;
     showLiveToast("⚠️ දෝෂයකි", "KOT/BOT මුද්‍රණයේදී දෝෂයක්: " + err.message, "warning", "fa-print");
   }
 }
 
-// ⚡ AUTO-PRINT INCOMING ORDERS RECEIVED FROM TABLETS
+// ⚡ AUTO-PRINT INCOMING ORDERS RECEIVED FROM TABLETS (ONLY ON DESIGNATED MAIN PC!)
 const recentlyPrintedOrderSignatures = new Set();
 
 export function handleIncomingCloudPrint(orderId, orderData) {
-  if (!window.electronAPI || !window.electronAPI.printSilent) return;
-  if (!orderData || !orderData.items || orderData.status !== "Cooking" || orderData.isPrinted === true) return;
+  if (!window.isMainCounterPC || !window.isMainCounterPC()) return;
+  if (!orderData || !orderData.items || orderData.isPrinted === true) return;
+  if (orderData.status !== "PendingPrint" && orderData.status !== "Cooking") return;
 
-  const orderSig = `${orderData.tableNo || 'NA'}_${(orderData.items || []).map(i => `${i.name}_${i.qty}`).join('|')}_${orderData.timestamp || ''}`;
-  if (recentlyPrintedOrderSignatures.has(orderSig)) {
-    return;
+  // Reject stale PendingPrint older than 20s (Waiter already timed out)
+  if (orderData.status === "PendingPrint" && orderData.createdAtServerMs && window.getServerNowMs) {
+    if ((window.getServerNowMs() - orderData.createdAtServerMs) > 20000) return;
   }
+
+  const orderSig = `${orderId}_${orderData.tableNo || 'NA'}_${orderData.timestamp || ''}`;
+  if (recentlyPrintedOrderSignatures.has(orderSig)) return;
   recentlyPrintedOrderSignatures.add(orderSig);
   setTimeout(() => recentlyPrintedOrderSignatures.delete(orderSig), 60000);
-
-  orderData.isPrinted = true;
-  if (dbRef && updateFn && currentTenant && isAuthReady()) {
-    updateFn(dbRef(`tenants/${currentTenant}/kitchenOrders/${orderId}`), { isPrinted: true }).catch(() => {});
-  }
 
   const kitchenItems = (orderData.items || []).filter(i => getDishStationTarget(i.dishId) === "kitchen");
   const barItems = (orderData.items || []).filter(i => getDishStationTarget(i.dishId) === "bar");
@@ -1534,17 +1706,20 @@ export function handleIncomingCloudPrint(orderId, orderData) {
     const isSinglePrinterSetup = (!barPrinter || !kitchenPrinter || barPrinter.toLowerCase() === kitchenPrinter.toLowerCase());
 
     let printedSummary = [];
+    let allPrintedOk = true;
 
     if (kitchenItems.length > 0) {
       const kitchenPayload = {
         tableNo: orderData.tableNo || "N/A",
         orderType: orderData.orderType || "Dine-in",
         waiterName: orderData.waiterName || "",
+        cashierName: orderData.cashierName || orderData.waiterName || "",
         items: kitchenItems,
         timestamp: orderData.timestamp || new Date().toISOString()
       };
-      await dispatchStationPrintSlip(kitchenPrinter, kitchenPayload, "KOT");
-      printedSummary.push(`KOT (Kitchen: ${kitchenItems.length})`);
+      const kOk = await dispatchStationPrintSlip(kitchenPrinter, kitchenPayload, "KOT");
+      if (!kOk) allPrintedOk = false;
+      else printedSummary.push(`KOT (Kitchen: ${kitchenItems.length})`);
 
       if (isSinglePrinterSetup && barItems.length > 0) {
         await new Promise(resolve => setTimeout(resolve, 500));
@@ -1556,14 +1731,34 @@ export function handleIncomingCloudPrint(orderId, orderData) {
         tableNo: orderData.tableNo || "N/A",
         orderType: orderData.orderType || "Dine-in",
         waiterName: orderData.waiterName || "",
+        cashierName: orderData.cashierName || orderData.waiterName || "",
         items: barItems,
         timestamp: orderData.timestamp || new Date().toISOString()
       };
-      await dispatchStationPrintSlip(barPrinter, barPayload, "BOT");
-      printedSummary.push(`BOT (Bar: ${barItems.length})`);
+      const bOk = await dispatchStationPrintSlip(barPrinter, barPayload, "BOT");
+      if (!bOk) allPrintedOk = false;
+      else printedSummary.push(`BOT (Bar: ${barItems.length})`);
     }
 
-    if (printedSummary.length > 0) {
+    // 🛡️ ONLY confirm isPrinted: true AFTER actual hardware printer succeeds!
+    if (dbRef && updateFn && currentTenant && isAuthReady()) {
+      if (allPrintedOk) {
+        orderData.isPrinted = true;
+        orderData.status = "Cooking";
+        await updateFn(dbRef(`tenants/${currentTenant}/kitchenOrders/${orderId}`), {
+          isPrinted: true,
+          status: "Cooking",
+          printError: ""
+        }).catch(() => {});
+      } else {
+        await updateFn(dbRef(`tenants/${currentTenant}/kitchenOrders/${orderId}`), {
+          isPrinted: false,
+          printError: "Thermal Printer Offline / Error"
+        }).catch(() => {});
+      }
+    }
+
+    if (allPrintedOk && printedSummary.length > 0) {
       showLiveToast("🖨️ Tablet Order Printed", `Table #${orderData.tableNo || 'N/A'} [${printedSummary.join(" & ")}] Auto-Print විය.`, "kitchen", "fa-print");
     }
   });
@@ -1748,238 +1943,272 @@ const invoiceData = {
     createdAt: new Date().toISOString()
   };
 
-  payDetails.items = cartList;
-  syncLiveCustomerDisplay(true, payDetails);
-
-  // 1. Instant Print / WhatsApp
-  if (sendWhatsApp) {
-    const hotelName = currentTenantInfo?.hotelName || "Restaurant ERP";
-    sendInvoiceViaWhatsApp(invoiceData, hotelName);
-  } else {
-    printThermalReceipt(invoiceData);
-  }
-
-  // Clear inputs immediately
-  const cashIn = document.getElementById("cashTendered");
-  const cardIn = document.getElementById("cardLast4");
-  const cardTypeSel = document.getElementById("cardType");
-  const transIn = document.getElementById("transferRef");
-  const splitC = document.getElementById("splitPayCash");
-  const splitCard = document.getElementById("splitPayCard");
-  const nameIn = document.getElementById("creditCustomerName");
-  const phoneIn = document.getElementById("creditCustomerPhone");
-  if (discIn) discIn.value = "";
-  if (redeemIn) redeemIn.value = "";
-  if (cashIn) cashIn.value = "";
-  if (cardIn) cardIn.value = "";
-  if (cardTypeSel) cardTypeSel.value = "Visa";
-  if (transIn) transIn.value = "";
-  if (splitC) splitC.value = "";
-  if (splitCard) splitCard.value = "";
-  if (nameIn) nameIn.value = "";
-  if (phoneIn) phoneIn.value = "";
-
-  // 🛡️ REPAIRED: Clean Customer CRM Badge & DOM innerText Completely
-  const custBadge = document.getElementById("posSelectedCustomerBadge");
-  const custIdIn = document.getElementById("posAttachedCustomerId");
-  const custNameLabel = document.getElementById("posSelectedCustomerName");
-  const custPtsLabel = document.getElementById("posSelectedCustomerPoints");
-  const redeemBox = document.getElementById("posLoyaltyRedeemBox");
-
-  if (custBadge) custBadge.classList.add("hidden");
-  if (redeemBox) redeemBox.classList.add("hidden");
-  if (custIdIn) custIdIn.value = "";
-  if (custNameLabel) custNameLabel.innerText = "";
-  if (custPtsLabel) custPtsLabel.innerText = "";
-
   const savedActiveBillId = activeBillId;
-  delete erpState.activeBills[savedActiveBillId];
+const releasedTablesList = currentBill.tableNo ? [currentBill.tableNo, ...(currentBill.mergedTables || [])] : [];
 
-  // 🛡️ REPAIRED: Switch to another active bill or create new bill immediately
-  const remainingBillKeys = Object.keys(erpState.activeBills || {});
-  if (remainingBillKeys.length > 0) {
-    setActiveBillId(remainingBillKeys[0]);
-  } else {
-    const newTabKey = "bill_" + Date.now();
-    const freshBill = {
-      name: "Bill #1",
-      orderType: "Dine-in",
-      tableNo: "",
-      waiterName: "",
-      customerId: "",
-      customerName: "",
-      customerPhone: "",
-      cart: [],
-      discountType: "fixed",
-      discountVal: 0,
-      loyaltyPointsRedeemed: 0,
-      selectedPayMethod: "cash",
-      updatedAt: new Date().toISOString()
-    };
-    erpState.activeBills[newTabKey] = freshBill;
-    setActiveBillId(newTabKey);
-    if (dbRef && setFn && currentTenant && navigator.onLine && isAuthReady()) {
-      setFn(dbRef(`tenants/${currentTenant}/activeBills/${newTabKey}`), freshBill).catch(() => {});
+// Calculate recipe stock deductions now
+const isRecipeMode = (erpState.settings?.inventoryMode || "recipe") === "recipe";
+const stockDeductions = {};
+if (isRecipeMode) {
+  for (const item of cartList) {
+    const dish = erpState.dishes[item.dishId];
+    if (dish && dish.ingredients && Array.isArray(dish.ingredients)) {
+      for (const ing of dish.ingredients) {
+        const rawItem = erpState.rawItems[ing.rawId];
+        if (rawItem) {
+          const convertedQtyPerPortion = convertRecipeQtyToBaseUnit(rawItem.unit, ing.qty, ing.unit);
+          const totalDeduct = convertedQtyPerPortion * (parseInt(item.qty) || 1);
+          stockDeductions[ing.rawId] = (stockDeductions[ing.rawId] || 0) + totalDeduct;
+        }
+      }
     }
   }
+}
 
-  renderCartItemsUI();
-  renderBillTabsBar();
-  syncActiveBillToFormUI();
+const vaultPayload = {
+  tenantId: currentTenant,
+  invoiceNumber,
+  invoiceData,
+  settledBillKey: savedActiveBillId,
+  releasedTableNos: releasedTablesList,
+  stockDeductions,
+  customerUpdate: isRegisteredCustomer ? {
+    customerId: attachedCustomerId,
+    netTotal,
+    loyaltyRedeemed,
+    earnedLoyaltyPoints
+  } : null,
+  creditRecord: payMethod === "credit" ? {
+    invoiceNumber,
+    customerId: attachedCustomerId,
+    customerName: payDetails.customerName,
+    customerPhone: payDetails.customerPhone,
+    amount: netTotal,
+    status: "Unpaid",
+    date: getLocalDateString(),
+    createdAt: invoiceData.createdAt
+  } : null,
+  syncError: "",
+  createdAt: invoiceData.createdAt
+};
 
-  showLiveToast("✅ Bill Settled", `Invoice #${invoiceNumber} (Rs. ${netTotal.toFixed(2)}) නිකුත් විය.`, "success", "fa-circle-check");
+// 🛡️ STEP 1: MUST SAVE TO PERMANENT LOCAL DB BEFORE PRINTING!
+let dexieLocalRowId = null;
+if (window.electronAPI && window.electronAPI.vaultAddInvoice) {
+  const vaultRes = await window.electronAPI.vaultAddInvoice(vaultPayload);
+  if (!vaultRes || !vaultRes.success) {
+    showLiveToast("🚫 Local DB Save Failed!", `බිල Hard Disk එකේ Save කිරීමට නොහැකි වූ බැවින් Print නොකරන ලදී. (${vaultRes?.error || 'Disk Error'})`, "warning", "fa-triangle-exclamation");
+    return;
+  }
+} else if (localDBInstance) {
+  try {
+    dexieLocalRowId = await localDBInstance.offlineInvoices.add({ ...invoiceData, synced: 0 });
+  } catch (dexErr) {
+    showLiveToast("🚫 Local DB Save Failed!", "Local DB Save දෝෂය නිසා බිල Print නොකරන ලදී.", "warning", "fa-triangle-exclamation");
+    return;
+  }
+}
 
-  // 2. Background Cloud & Inventory Sync
-  (async () => {
-    try {
-      if (navigator.onLine && dbRef && pushFn && currentTenant && isAuthReady()) {
-        const invoiceRef = await pushFn(dbRef(`tenants/${currentTenant}/invoices`), invoiceData);
-        
-        if (attachedCustomerId && erpState.customers?.[attachedCustomerId] && updateFn) {
-          const cust = erpState.customers[attachedCustomerId];
-          const prevPoints = parseFloat(cust.loyaltyPoints || 0);
-          const newPoints = Math.max(0, prevPoints - loyaltyRedeemed + earnedLoyaltyPoints);
-          const newSpend = parseFloat(cust.totalSpend || 0) + netTotal;
-          const newVisits = parseInt(cust.totalVisits || 0) + 1;
+// 🛡️ STEP 2: LOCAL SAVE CONFIRMED -> NOW PRINT / WHATSAPP & UPDATE LOCAL UI!
+if (!window._settledOfflineBillKeys) window._settledOfflineBillKeys = new Set();
+window._settledOfflineBillKeys.add(savedActiveBillId);
 
-          const updatedCustData = {
-            loyaltyPoints: newPoints,
-            totalSpend: Math.round(newSpend * 100) / 100,
-            totalVisits: newVisits,
-            lastVisit: new Date().toISOString()
-          };
+if (!erpState.invoices) erpState.invoices = {};
+erpState.invoices[`inv_${invoiceNumber}`] = invoiceData;
 
-          await updateFn(dbRef(`tenants/${currentTenant}/customers/${attachedCustomerId}`), updatedCustData);
-          Object.assign(erpState.customers[attachedCustomerId], updatedCustData);
-          if (window.renderCustomersTable) window.renderCustomersTable();
-        }
+// Apply stock deduction locally
+Object.entries(stockDeductions).forEach(([rawId, deductQty]) => {
+  if (erpState.rawItems[rawId]) {
+    erpState.rawItems[rawId].stock = Math.max(0, parseFloat(((erpState.rawItems[rawId].stock || 0) - deductQty).toFixed(3)));
+  }
+});
 
-        if (payMethod === "credit") {
-          await pushFn(dbRef(`tenants/${currentTenant}/customerCredits`), {
-            invoiceId: invoiceRef.key,
-            invoiceNumber: invoiceNumber,
-            customerId: attachedCustomerId,
-            customerName: payDetails.customerName,
-            customerPhone: payDetails.customerPhone,
-            amount: netTotal,
-            status: "Unpaid",
-            date: getLocalDateString(),
-            createdAt: new Date().toISOString()
-          });
-        }
-        
-        const isRecipeMode = (erpState.settings?.inventoryMode || "recipe") === "recipe";
-        if (isRecipeMode) {
-          const rawDeductions = {};
-          
-          for (const item of cartList) {
-            const dish = erpState.dishes[item.dishId];
-            if (dish && dish.ingredients && Array.isArray(dish.ingredients)) {
-              for (const ing of dish.ingredients) {
-                const rawItem = erpState.rawItems[ing.rawId];
-                if (rawItem) {
-                  const convertedQtyPerPortion = convertRecipeQtyToBaseUnit(rawItem.unit, ing.qty, ing.unit);
-                  const totalDeduct = convertedQtyPerPortion * (parseInt(item.qty) || 1);
-                  rawDeductions[ing.rawId] = (rawDeductions[ing.rawId] || 0) + totalDeduct;
-                }
-              }
-            }
-          }
-          
-          const rawUpdates = {};
-          for (const [rawId, deductQty] of Object.entries(rawDeductions)) {
-            const currentStock = parseFloat(erpState.rawItems[rawId]?.stock || 0);
-            const newStock = Math.max(0, parseFloat((currentStock - deductQty).toFixed(3)));
-            rawUpdates[`${rawId}/stock`] = newStock;
-            if (erpState.rawItems[rawId]) {
-              erpState.rawItems[rawId].stock = newStock;
-            }
-          }
-          
-          if (Object.keys(rawUpdates).length > 0 && updateFn) {
-            await updateFn(dbRef(`tenants/${currentTenant}/rawItems`), rawUpdates);
-          }
-        }
-        
-        if (currentBill.tableNo && updateFn) {
-          const allTablesToRelease = [currentBill.tableNo, ...(currentBill.mergedTables || [])];
-          for (const tblNumStr of allTablesToRelease) {
-            const tNum = extractTableNum(tblNumStr);
-            const hasOtherBillsOnTable = Object.entries(erpState.activeBills || {}).some(
-              ([k, b]) => k !== savedActiveBillId && (extractTableNum(b.tableNo) === tNum || (b.mergedTables && b.mergedTables.some(m => extractTableNum(m) === tNum))) && b.cart && b.cart.length > 0
-            );
-            if (!hasOtherBillsOnTable) {
-              const matchedTable = Object.entries(erpState.tables || {}).find(([id, t]) => extractTableNum(t.tableNo) === tNum);
-              if (matchedTable) {
-                matchedTable[1].status = "Available";
-                delete matchedTable[1].mergedInto;
-                delete matchedTable[1].mergedWith;
-                await updateFn(dbRef(`tenants/${currentTenant}/tables/${matchedTable[0]}`), {
-                  status: "Available",
-                  mergedInto: null,
-                  mergedWith: null
-                });
-              }
-            }
-          }
-        }
+// Apply customer points locally
+if (isRegisteredCustomer && erpState.customers?.[attachedCustomerId]) {
+  const cust = erpState.customers[attachedCustomerId];
+  cust.loyaltyPoints = Math.max(0, parseFloat(cust.loyaltyPoints || 0) - loyaltyRedeemed + earnedLoyaltyPoints);
+  cust.totalSpend = Math.round((parseFloat(cust.totalSpend || 0) + netTotal) * 100) / 100;
+  cust.totalVisits = parseInt(cust.totalVisits || 0) + 1;
+  if (window.renderCustomersTable) window.renderCustomersTable();
+}
 
-        if (removeFn) {
-          await removeFn(dbRef(`tenants/${currentTenant}/activeBills/${savedActiveBillId}`));
-        }
-      } else if (localDBInstance) {
-        await localDBInstance.offlineInvoices.add({
-          ...invoiceData,
-          synced: 0
-        });
-        
-        const isRecipeMode = (erpState.settings?.inventoryMode || "recipe") === "recipe";
-        if (isRecipeMode) {
-          for (const item of cartList) {
-            const dish = erpState.dishes[item.dishId];
-            if (dish && dish.ingredients && Array.isArray(dish.ingredients)) {
-              for (const ing of dish.ingredients) {
-                const rawItem = erpState.rawItems[ing.rawId];
-                if (rawItem) {
-                  const convertedQty = convertRecipeQtyToBaseUnit(rawItem.unit, ing.qty, ing.unit);
-                  const totalDeduct = convertedQty * (parseInt(item.qty) || 1);
-                  rawItem.stock = Math.max(0, parseFloat(((rawItem.stock || 0) - totalDeduct).toFixed(3)));
-                }
-              }
-            }
-          }
-        }
-        
-        if (currentBill.tableNo) {
-          const allTablesToRelease = [currentBill.tableNo, ...(currentBill.mergedTables || [])];
-          allTablesToRelease.forEach(tblNumStr => {
-            const tNum = extractTableNum(tblNumStr);
-            const hasOtherBillsOnTable = Object.entries(erpState.activeBills || {}).some(
-              ([k, b]) => k !== savedActiveBillId && (extractTableNum(b.tableNo) === tNum || (b.mergedTables && b.mergedTables.some(m => extractTableNum(m) === tNum))) && b.cart && b.cart.length > 0
-            );
-            if (!hasOtherBillsOnTable) {
-              const matchedTable = Object.entries(erpState.tables || {}).find(([id, t]) => extractTableNum(t.tableNo) === tNum);
-              if (matchedTable) {
-                matchedTable[1].status = "Available";
-                delete matchedTable[1].mergedInto;
-                delete matchedTable[1].mergedWith;
-              }
-            }
-          });
-        }
-      }
-    } catch (bgErr) {
-      console.warn("Background billing sync queued offline:", bgErr);
-      if (localDBInstance) {
-        try {
-          await localDBInstance.offlineInvoices.add({
-            ...invoiceData,
-            synced: 0
-          });
-        } catch (dexErr) {}
-      }
+// Release tables locally
+releasedTablesList.forEach(tblNumStr => {
+  const tNum = extractTableNum(tblNumStr);
+  const hasOtherBillsOnTable = Object.entries(erpState.activeBills || {}).some(
+    ([k, b]) => k !== savedActiveBillId && (extractTableNum(b.tableNo) === tNum || (b.mergedTables && b.mergedTables.some(m => extractTableNum(m) === tNum))) && b.cart && b.cart.length > 0
+  );
+  if (!hasOtherBillsOnTable) {
+    const matchedTable = Object.entries(erpState.tables || {}).find(([, t]) => extractTableNum(t.tableNo) === tNum);
+    if (matchedTable) {
+      matchedTable[1].status = "Available";
+      delete matchedTable[1].mergedInto;
+      delete matchedTable[1].mergedWith;
     }
-  })();
+  }
+});
+
+payDetails.items = cartList;
+syncLiveCustomerDisplay(true, payDetails);
+
+if (sendWhatsApp) {
+  const hotelName = currentTenantInfo?.hotelName || "Restaurant ERP";
+  sendInvoiceViaWhatsApp(invoiceData, hotelName);
+} else {
+  printThermalReceipt(invoiceData);
+}
+
+// Clear inputs immediately
+const cashIn = document.getElementById("cashTendered");
+const cardIn = document.getElementById("cardLast4");
+const cardTypeSel = document.getElementById("cardType");
+const transIn = document.getElementById("transferRef");
+const splitC = document.getElementById("splitPayCash");
+const splitCard = document.getElementById("splitPayCard");
+const nameIn = document.getElementById("creditCustomerName");
+const phoneIn = document.getElementById("creditCustomerPhone");
+if (discIn) discIn.value = "";
+if (redeemIn) redeemIn.value = "";
+if (cashIn) cashIn.value = "";
+if (cardIn) cardIn.value = "";
+if (cardTypeSel) cardTypeSel.value = "Visa";
+if (transIn) transIn.value = "";
+if (splitC) splitC.value = "";
+if (splitCard) splitCard.value = "";
+if (nameIn) nameIn.value = "";
+if (phoneIn) phoneIn.value = "";
+
+const custBadge = document.getElementById("posSelectedCustomerBadge");
+const custIdIn = document.getElementById("posAttachedCustomerId");
+const custNameLabel = document.getElementById("posSelectedCustomerName");
+const custPtsLabel = document.getElementById("posSelectedCustomerPoints");
+const redeemBox = document.getElementById("posLoyaltyRedeemBox");
+
+if (custBadge) custBadge.classList.add("hidden");
+if (redeemBox) redeemBox.classList.add("hidden");
+if (custIdIn) custIdIn.value = "";
+if (custNameLabel) custNameLabel.innerText = "";
+if (custPtsLabel) custPtsLabel.innerText = "";
+
+delete erpState.activeBills[savedActiveBillId];
+
+const remainingBillKeys = Object.keys(erpState.activeBills || {});
+if (remainingBillKeys.length > 0) {
+  setActiveBillId(remainingBillKeys[0]);
+} else {
+  const newTabKey = "bill_" + Date.now();
+  const freshBill = {
+    name: "Bill #1",
+    orderType: "Dine-in",
+    tableNo: "",
+    waiterName: "",
+    customerId: "",
+    customerName: "",
+    customerPhone: "",
+    cart: [],
+    discountType: "fixed",
+    discountVal: 0,
+    loyaltyPointsRedeemed: 0,
+    selectedPayMethod: "cash",
+    updatedAt: new Date().toISOString()
+  };
+  erpState.activeBills[newTabKey] = freshBill;
+  setActiveBillId(newTabKey);
+  if (window.isRealCloudReady && window.isRealCloudReady() && dbRef && setFn && currentTenant) {
+    setFn(dbRef(`tenants/${currentTenant}/activeBills/${newTabKey}`), freshBill).catch(() => {});
+  }
+}
+
+renderCartItemsUI();
+renderBillTabsBar();
+syncActiveBillToFormUI();
+if (window.updatePendingSyncBadgeUI) window.updatePendingSyncBadgeUI();
+
+showLiveToast("✅ Bill Settled", `Invoice #${invoiceNumber} (Rs. ${netTotal.toFixed(2)}) නිකුත් විය.`, "success", "fa-circle-check");
+
+// 🛡️ STEP 3: TRY IMMEDIATE CLOUD SYNC WITH 4s TIMEOUT (REMOVE FROM VAULT ONLY ON CONFIRM!)
+(async () => {
+  try {
+    if (window.isRealCloudReady && window.isRealCloudReady() && dbRef && setFn && currentTenant) {
+      const timeoutP = (ms = 4000) => new Promise((_, rej) => setTimeout(() => rej(new Error("Cloud Timeout")), ms));
+      const invKey = `inv_${invoiceNumber}`;
+      
+      await Promise.race([
+        setFn(dbRef(`tenants/${currentTenant}/invoices/${invKey}`), invoiceData),
+        timeoutP(4000)
+      ]);
+      
+      if (vaultPayload.customerUpdate && updateFn) {
+        const cu = vaultPayload.customerUpdate;
+        await updateFn(dbRef(`tenants/${currentTenant}/customers/${cu.customerId}`), {
+          loyaltyPoints: erpState.customers[cu.customerId].loyaltyPoints,
+          totalSpend: erpState.customers[cu.customerId].totalSpend,
+          totalVisits: erpState.customers[cu.customerId].totalVisits,
+          lastVisit: new Date().toISOString()
+        }).catch(() => {});
+      }
+      
+      if (vaultPayload.creditRecord && setFn) {
+        await setFn(dbRef(`tenants/${currentTenant}/customerCredits/credit_${invoiceNumber}`), {
+          invoiceId: invKey,
+          ...vaultPayload.creditRecord
+        }).catch(() => {});
+      }
+      
+      if (Object.keys(stockDeductions).length > 0 && transactionFn) {
+        for (const [rawId, deductQty] of Object.entries(stockDeductions)) {
+          await transactionFn(dbRef(`tenants/${currentTenant}/rawItems/${rawId}/stock`), (curr) => {
+            const prev = (curr === null || isNaN(curr)) ? 0 : parseFloat(curr);
+            return Math.max(0, parseFloat((prev - deductQty).toFixed(3)));
+          }).catch(() => {});
+        }
+      }
+      
+      if (updateFn) {
+        for (const tblNumStr of releasedTablesList) {
+          const tNum = extractTableNum(tblNumStr);
+          const hasOtherBillsOnTable = Object.entries(erpState.activeBills || {}).some(
+            ([k, b]) => k !== savedActiveBillId && (extractTableNum(b.tableNo) === tNum || (b.mergedTables && b.mergedTables.some(m => extractTableNum(m) === tNum))) && b.cart && b.cart.length > 0
+          );
+          if (!hasOtherBillsOnTable) {
+            const matchedTable = Object.entries(erpState.tables || {}).find(([, t]) => extractTableNum(t.tableNo) === tNum);
+            if (matchedTable) {
+              await updateFn(dbRef(`tenants/${currentTenant}/tables/${matchedTable[0]}`), {
+                status: "Available",
+                mergedInto: null,
+                mergedWith: null
+              }).catch(() => {});
+            }
+          }
+        }
+      }
+      
+      if (removeFn) {
+        await removeFn(dbRef(`tenants/${currentTenant}/activeBills/${savedActiveBillId}`)).catch(() => {});
+      }
+      
+      // 🧹 Firebase confirmed! Remove from Local DB Vault so LOCAL DB badge vanishes
+      if (window.electronAPI && window.electronAPI.vaultRemoveInvoice) {
+        await window.electronAPI.vaultRemoveInvoice({ tenantId: currentTenant, invoiceNumber });
+        await window.electronAPI.vaultClearSettledBill({ tenantId: currentTenant, billKey: savedActiveBillId });
+      } else if (localDBInstance && dexieLocalRowId) {
+        await localDBInstance.offlineInvoices.delete(dexieLocalRowId);
+      }
+      
+      if (window.updatePendingSyncBadgeUI) window.updatePendingSyncBadgeUI();
+      if (window.renderInvoiceReportsList) window.renderInvoiceReportsList();
+    }
+  } catch (bgErr) {
+    if (window.electronAPI && window.electronAPI.vaultMarkInvoiceError) {
+      await window.electronAPI.vaultMarkInvoiceError({
+        tenantId: currentTenant,
+        invoiceNumber,
+        errorMsg: bgErr.message || "Internet Disconnected"
+      });
+    }
+    if (window.updatePendingSyncBadgeUI) window.updatePendingSyncBadgeUI();
+  }
+})();
 }
 
 // 🖨️ THERMAL RECEIPT PRINT ENGINE (EXACT PHOTO REPLICA - DYNAMIC MULTI-RESTAURANT)
@@ -2454,88 +2683,61 @@ export async function handleShiftFloatSubmit(e) {
   }
 }
 
-// 🔄 OFFLINE INVOICES CLOUD SYNC
+// 🔄 HARD-DISK VAULT & OFFLINE INVOICES CLOUD SYNC (ZERO DUPLICATES, NO AUTO-DELETE)
 export async function syncOfflineInvoicesToCloud() {
-  if (!navigator.onLine || !localDBInstance || !dbRef || !pushFn || !currentTenant) return;
+  if (!navigator.onLine || !dbRef || !setFn || !currentTenant) return { synced: 0, failed: 0 };
   if (!isAuthReady()) {
     console.warn("⏳ Offline sync waiting for authenticated Firebase session...");
-    return;
+    return { synced: 0, failed: 0, authMissing: true };
   }
-  if (isOfflineSyncInProgress) return;
-
+  if (isOfflineSyncInProgress) return { synced: 0, failed: 0 };
+  
+  let syncedCount = 0;
+  let failedCount = 0;
+  
   try {
     isOfflineSyncInProgress = true;
-    const unsyncedInvoices = await localDBInstance.offlineInvoices.where("synced").equals(0).toArray();
+    const useVault = !!(window.electronAPI && window.electronAPI.vaultGetInvoices);
+    const pendingList = useVault ?
+      await window.electronAPI.vaultGetInvoices(currentTenant) :
+      (localDBInstance ? await localDBInstance.offlineInvoices.where("synced").equals(0).toArray() : []);
     
-    try {
-      const twoWeeksAgoIso = new Date(Date.now() - (14 * 24 * 60 * 60 * 1000)).toISOString();
-      await localDBInstance.offlineInvoices.where("createdAt").below(twoWeeksAgoIso).delete();
-    } catch (pruneErr) {}
-
-    if (unsyncedInvoices.length === 0) {
-      isOfflineSyncInProgress = false;
-      return;
+    if (!pendingList || pendingList.length === 0) {
+      return { synced: 0, failed: 0 };
     }
-
-    showLiveToast("🔄 Syncing Offline Data", `${unsyncedInvoices.length} Offline බිල්පත් Cloud එකට Sync වෙමින් පවතී...`, "info", "fa-arrows-rotate");
-
-    const isRecipeMode = (erpState.settings?.inventoryMode || "recipe") === "recipe";
-
-    for (const inv of unsyncedInvoices) {
+    
+    showLiveToast("🔄 Syncing Offline Data", `${pendingList.length} Offline බිල්පත් Cloud එකට Sync වෙමින් පවතී...`, "info", "fa-arrows-rotate");
+    
+    for (const item of pendingList) {
+      const inv = useVault ? item.invoiceData : item;
+      const invNum = inv.invoiceNumber;
+      const invKey = `inv_${invNum}`;
+      
       try {
-        const invoiceData = {
-          invoiceNumber: inv.invoiceNumber,
-          orderType: inv.orderType,
-          tableNo: inv.tableNo,
-          waiterName: inv.waiterName || "",
-          customerId: inv.customerId || "",
-          customerName: inv.customerName || "",
-          customerPhone: inv.customerPhone || "",
-          items: inv.items,
-          subtotal: inv.subtotal,
-          discountAmount: inv.discountAmount || 0,
-          loyaltyDiscount: inv.loyaltyDiscount || 0,
-          loyaltyPointsRedeemed: inv.loyaltyPointsRedeemed || 0,
-          loyaltyPointValue: inv.loyaltyPointValue || 1.0,
-          loyaltyPointsEarned: inv.loyaltyPointsEarned || 0,
-          scAmount: inv.scAmount,
-          vatAmount: inv.vatAmount,
-          cslAmount: inv.cslAmount,
-          netTotal: inv.netTotal,
-          payment: inv.payment,
-          date: inv.date || getLocalDateString(new Date(inv.createdAt)),
-          createdAt: inv.createdAt
-        };
-
-        const invoiceRef = await pushFn(dbRef(`tenants/${currentTenant}/invoices`), invoiceData);
-
-        if (inv.customerId && erpState.customers?.[inv.customerId] && updateFn) {
-          const cust = erpState.customers[inv.customerId];
-          const prevPoints = parseFloat(cust.loyaltyPoints || 0);
-          const newPoints = Math.max(0, prevPoints - (inv.loyaltyPointsRedeemed || 0) + (inv.loyaltyPointsEarned || 0));
-          const newSpend = parseFloat(cust.totalSpend || 0) + inv.netTotal;
-          const newVisits = parseInt(cust.totalVisits || 0) + 1;
-
-          const updatedCustData = {
-            loyaltyPoints: newPoints,
-            totalSpend: Math.round(newSpend * 100) / 100,
-            totalVisits: newVisits,
-            lastVisit: new Date().toISOString()
-          };
-
-          await updateFn(dbRef(`tenants/${currentTenant}/customers/${inv.customerId}`), updatedCustData);
-
-          if (erpState.customers[inv.customerId]) {
-            erpState.customers[inv.customerId].loyaltyPoints = newPoints;
-            erpState.customers[inv.customerId].totalSpend = Math.round(newSpend * 100) / 100;
-            erpState.customers[inv.customerId].totalVisits = newVisits;
+        await Promise.race([
+          setFn(dbRef(`tenants/${currentTenant}/invoices/${invKey}`), inv),
+          new Promise((_, rej) => setTimeout(() => rej(new Error("Firebase Timeout")), 5000))
+        ]);
+        
+        // Sync customer loyalty update (if any)
+        if (useVault && item.customerUpdate && updateFn) {
+          const cu = item.customerUpdate;
+          const cust = erpState.customers?.[cu.customerId];
+          if (cust) {
+            await updateFn(dbRef(`tenants/${currentTenant}/customers/${cu.customerId}`), {
+              loyaltyPoints: cust.loyaltyPoints || 0,
+              totalSpend: cust.totalSpend || 0,
+              totalVisits: cust.totalVisits || 1,
+              lastVisit: inv.createdAt
+            }).catch(() => {});
           }
         }
-
-        if (inv.payment && inv.payment.method === "credit") {
-          await pushFn(dbRef(`tenants/${currentTenant}/customerCredits`), {
-            invoiceId: invoiceRef.key,
-            invoiceNumber: inv.invoiceNumber,
+        
+        // Sync customer credit record (deterministic key -> zero duplicate!)
+        if (inv.payment && inv.payment.method === "credit" && setFn) {
+          await setFn(dbRef(`tenants/${currentTenant}/customerCredits/credit_${invNum}`), {
+            invoiceId: invKey,
+            invoiceNumber: invNum,
             customerId: inv.customerId || "",
             customerName: inv.payment.customerName,
             customerPhone: inv.payment.customerPhone,
@@ -2543,46 +2745,72 @@ export async function syncOfflineInvoicesToCloud() {
             status: "Unpaid",
             date: inv.date || getLocalDateString(new Date(inv.createdAt)),
             createdAt: inv.createdAt
-          });
+          }).catch(() => {});
         }
-
-        if (isRecipeMode) {
-          for (const item of inv.items || []) {
-            const dish = erpState.dishes[item.dishId];
-            if (dish && dish.ingredients && Array.isArray(dish.ingredients)) {
-              for (const ing of dish.ingredients) {
-                const rawItem = erpState.rawItems[ing.rawId];
-                if (rawItem) {
-                  const convertedQty = convertRecipeQtyToBaseUnit(rawItem.unit, ing.qty, ing.unit);
-                  const totalDeduct = convertedQty * (parseInt(item.qty) || 1);
-                  
-                  if (transactionFn) {
-                    await transactionFn(dbRef(`tenants/${currentTenant}/rawItems/${ing.rawId}/stock`), (currentStock) => {
-                      const prevStock = (currentStock === null || isNaN(currentStock)) ? 0 : parseFloat(currentStock);
-                      return Math.max(0, parseFloat((prevStock - totalDeduct).toFixed(3)));
-                    });
-                  } else if (updateFn) {
-                    const currentStock = parseFloat(rawItem.stock || 0);
-                    const newStock = Math.max(0, currentStock - totalDeduct);
-                    await updateFn(dbRef(`tenants/${currentTenant}/rawItems/${ing.rawId}`), {
-                      stock: parseFloat(newStock.toFixed(3))
-                    });
-                  }
-                }
-              }
+        
+        // Atomic stock deduction via transaction
+        if (useVault && item.stockDeductions && transactionFn) {
+          for (const [rawId, deductQty] of Object.entries(item.stockDeductions)) {
+            await transactionFn(dbRef(`tenants/${currentTenant}/rawItems/${rawId}/stock`), (curr) => {
+              const prev = (curr === null || isNaN(curr)) ? 0 : parseFloat(curr);
+              return Math.max(0, parseFloat((prev - deductQty).toFixed(3)));
+            }).catch(() => {});
+          }
+        }
+        
+        // Delete activeBill & release tables on Firebase
+        if (useVault && item.settledBillKey && removeFn) {
+          await removeFn(dbRef(`tenants/${currentTenant}/activeBills/${item.settledBillKey}`)).catch(() => {});
+        }
+        if (useVault && Array.isArray(item.releasedTableNos) && updateFn) {
+          for (const tblNumStr of item.releasedTableNos) {
+            const tNum = extractTableNum(tblNumStr);
+            const matchedTable = Object.entries(erpState.tables || {}).find(([, t]) => extractTableNum(t.tableNo) === tNum);
+            if (matchedTable) {
+              await updateFn(dbRef(`tenants/${currentTenant}/tables/${matchedTable[0]}`), {
+                status: "Available",
+                mergedInto: null,
+                mergedWith: null
+              }).catch(() => {});
             }
           }
         }
-
-        await localDBInstance.offlineInvoices.delete(inv.id);
+        
+        // 🧹 Remove ONLY after Firebase confirms receipt!
+        if (useVault && window.electronAPI.vaultRemoveInvoice) {
+          await window.electronAPI.vaultRemoveInvoice({ tenantId: currentTenant, invoiceNumber: invNum });
+          if (item.settledBillKey) {
+            await window.electronAPI.vaultClearSettledBill({ tenantId: currentTenant, billKey: item.settledBillKey });
+          }
+        } else if (localDBInstance && item.id) {
+          await localDBInstance.offlineInvoices.delete(item.id);
+        }
+        
+        syncedCount++;
       } catch (singleInvErr) {
-        console.warn("Single invoice sync bypass:", singleInvErr);
+        failedCount++;
+        console.warn(`Invoice #${invNum} sync error:`, singleInvErr.message);
+        if (useVault && window.electronAPI.vaultMarkInvoiceError) {
+          await window.electronAPI.vaultMarkInvoiceError({
+            tenantId: currentTenant,
+            invoiceNumber: invNum,
+            errorMsg: singleInvErr.message || "Sync Failed"
+          });
+        }
       }
     }
-
-    showLiveToast("✅ Sync Completed", "සියලුම Offline බිල්පත් සාර්ථකව Cloud එකට යාවත්කාලීන විය.", "success", "fa-cloud-arrow-up");
+    
+    if (syncedCount > 0) {
+      showLiveToast("✅ Sync Completed", `Offline බිල්පත් ${syncedCount} ක් සාර්ථකව Cloud එකට යාවත්කාලීන විය.`, "success", "fa-cloud-arrow-up");
+    }
+    if (window.updatePendingSyncBadgeUI) await window.updatePendingSyncBadgeUI();
+    if (window.renderInvoiceReportsList) window.renderInvoiceReportsList();
+    if (window.renderPendingOfflineBillsTable) window.renderPendingOfflineBillsTable();
+    
+    return { synced: syncedCount, failed: failedCount };
   } catch (err) {
     console.error("Auto-sync master error:", err);
+    return { synced: syncedCount, failed: failedCount };
   } finally {
     isOfflineSyncInProgress = false;
   }
