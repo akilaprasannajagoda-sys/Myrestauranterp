@@ -836,26 +836,28 @@ document.getElementById("taxSettingsForm")?.addEventListener("submit", async (e)
   const paperWidth = document.getElementById("setPaperWidth")?.value || "80mm";
 
   const settingsData = {
-    inventoryMode: inventoryMode,
-    paperWidth: paperWidth,
-    scEnabled: document.getElementById("setScEnabled")?.checked || false,
-    scRate: parseFloat(document.getElementById("setScRate")?.value || 10),
-    vatEnabled: document.getElementById("setVatEnabled")?.checked || false,
-    vatRate: parseFloat(document.getElementById("setVatRate")?.value || 18),
-    cslEnabled: document.getElementById("setCslEnabled")?.checked || false,
-    cslRate: parseFloat(document.getElementById("setCslRate")?.value || 2.5),
-    loyaltyRate: parseFloat(document.getElementById("setLoyaltyRate")?.value || 100),
-    loyaltyPointValue: parseFloat(document.getElementById("setLoyaltyPointValue")?.value || 1.0),
-    shiftHours: parseFloat(document.getElementById("setShiftHours")?.value || 8.0)
-  };
+  inventoryMode: inventoryMode,
+  paperWidth: paperWidth,
+  preBillEnabled: document.getElementById("setPreBillEnabled")?.checked || false,
+  scEnabled: document.getElementById("setScEnabled")?.checked || false,
+  scRate: parseFloat(document.getElementById("setScRate")?.value || 10),
+  vatEnabled: document.getElementById("setVatEnabled")?.checked || false,
+  vatRate: parseFloat(document.getElementById("setVatRate")?.value || 18),
+  cslEnabled: document.getElementById("setCslEnabled")?.checked || false,
+  cslRate: parseFloat(document.getElementById("setCslRate")?.value || 2.5),
+  loyaltyRate: parseFloat(document.getElementById("setLoyaltyRate")?.value || 100),
+  loyaltyPointValue: parseFloat(document.getElementById("setLoyaltyPointValue")?.value || 1.0),
+  shiftHours: parseFloat(document.getElementById("setShiftHours")?.value || 8.0)
+};
 
+try {
+  await update(ref(dbInstance, `tenants/${currentTenant}/settings`), settingsData);
+  erpState.settings = Object.assign(erpState.settings || {}, settingsData);
   try {
-    await update(ref(dbInstance, `tenants/${currentTenant}/settings`), settingsData);
-    erpState.settings = Object.assign(erpState.settings || {}, settingsData);
-    try {
-      localStorage.setItem("cached_erp_settings", JSON.stringify(erpState.settings));
-    } catch(e) {}
-    POS.recalculateCartTotalsUI();
+    localStorage.setItem("cached_erp_settings", JSON.stringify(erpState.settings));
+  } catch (e) {}
+  POS.recalculateCartTotalsUI();
+  if (window.updatePreBillButtonVisibility) window.updatePreBillButtonVisibility();
     showLiveToast("⚙️ Settings Saved", `Settings සාර්ථකව ස්ථිරව යාවත්කාලීන විය.`, "success", "fa-sliders");
   } catch (err) {
     showLiveToast("⚠️ Settings Error", "Settings සේව් කිරීමේදී දෝෂයක්: " + err.message, "warning", "fa-triangle-exclamation");
@@ -1933,8 +1935,11 @@ function syncSettingsUI() {
   if (setScRate) setScRate.value = erpState.settings?.scRate || 10;
   if (setVat) setVat.checked = erpState.settings?.vatEnabled || false;
   if (setVatRate) setVatRate.value = erpState.settings?.vatRate || 18;
-  if (setCsl) setCsl.checked = erpState.settings?.cslEnabled || false;
-  if (setCslRate) setCslRate.value = erpState.settings?.cslRate || 2.5;
+  const setPreBill = document.getElementById("setPreBillEnabled");
+if (setPreBill) setPreBill.checked = !!erpState.settings?.preBillEnabled;
+if (window.updatePreBillButtonVisibility) window.updatePreBillButtonVisibility();
+if (setCsl) setCsl.checked = erpState.settings?.cslEnabled || false;
+if (setCslRate) setCslRate.value = erpState.settings?.cslRate || 2.5;
   if (setLoyalty) setLoyalty.value = erpState.settings?.loyaltyRate || 100;
   if (setLoyaltyPointVal) setLoyaltyPointVal.value = erpState.settings?.loyaltyPointValue ?? 1.0;
   if (setShift) setShift.value = erpState.settings?.shiftHours || 8.0;
