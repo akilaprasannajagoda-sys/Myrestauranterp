@@ -2146,15 +2146,16 @@ showLiveToast("✅ Bill Settled", `Invoice #${invoiceNumber} (Rs. ${netTotal.toF
 
 // 🛡️ STEP 3: TRY IMMEDIATE CLOUD SYNC WITH 4s TIMEOUT (REMOVE FROM VAULT ONLY ON CONFIRM!)
 (async () => {
-  try {
-    if (window.isRealCloudReady && window.isRealCloudReady() && dbRef && setFn && currentTenant) {
-      const timeoutP = (ms = 4000) => new Promise((_, rej) => setTimeout(() => rej(new Error("Cloud Timeout")), ms));
-      const invKey = `inv_${invoiceNumber}`;
-      
-      await Promise.race([
-        setFn(dbRef(`tenants/${currentTenant}/invoices/${invKey}`), invoiceData),
-        timeoutP(4000)
-      ]);
+      try {
+        if (navigator.onLine && isAuthReady() && dbRef && setFn && currentTenant) {
+          const timeoutP = (ms = 4000) => new Promise((_, rej) => setTimeout(() => rej(new Error("Cloud Timeout")), ms));
+          const invKey = `inv_${invoiceNumber}`;
+          
+          await Promise.race([
+            setFn(dbRef(`tenants/${currentTenant}/invoices/${invKey}`), invoiceData),
+            timeoutP(4000)
+          ]);
+          if (window.markCloudConnectedTrue) window.markCloudConnectedTrue();
       
       if (vaultPayload.customerUpdate && updateFn) {
         const cu = vaultPayload.customerUpdate;
