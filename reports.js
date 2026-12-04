@@ -2721,14 +2721,14 @@ export async function manualSyncAllOfflineData() {
       await window.triggerBackgroundTerminalAuth();
     }
     
-    if (!(window.isRealCloudReady && window.isRealCloudReady())) {
-      showLiveToast("🔒 Cloud Login අවශ්‍යයි", "Firebase වෙත සම්බන්ධ වීමට කරුණාකර Internet ඇතිව Cloud Login වන්න (හෝ Signal පරීක්ෂා කරන්න).", "warning", "fa-lock");
-      return;
-    }
-    
-    if (window.syncAllOfflineQueuesSafely) {
-      await window.syncAllOfflineQueuesSafely();
-    }
+    if (!window.authInstance || !window.authInstance.currentUser) {
+  showLiveToast("🔒 Cloud Login අවශ්‍යයි", "Firebase වෙත සම්බන්ධ වීමට කරුණාකර Internet ඇතිව Cloud Login වන්න.", "warning", "fa-lock");
+  return;
+}
+
+if (window.syncAllOfflineQueuesSafely) {
+  await window.syncAllOfflineQueuesSafely(true);
+}
     await renderPendingOfflineBillsTable();
     renderInvoiceReportsList();
   } finally {
