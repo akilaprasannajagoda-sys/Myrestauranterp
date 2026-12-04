@@ -30,6 +30,19 @@ export let currentDiscountType = "fixed";
 // 🔒 TABLE ORDER TAKING MODE
 export let isTableOrderMode = false;
 
+export function updatePreBillButtonVisibility() {
+  const row = document.getElementById("posKitchenPreBillRow");
+  const btnPre = document.getElementById("btnPrePrintBill");
+  const isEnabled = !!erpState.settings?.preBillEnabled;
+  if (btnPre) {
+    if (isEnabled) btnPre.classList.remove("hidden");
+    else btnPre.classList.add("hidden");
+  }
+  if (row) {
+    row.className = isEnabled ? "grid grid-cols-2 gap-1.5" : "grid grid-cols-1 gap-1.5";
+  }
+}
+
 export function setTableOrderMode(val) {
   isTableOrderMode = !!val;
   updateCheckoutButtonsVisibility();
@@ -1044,14 +1057,15 @@ rowElem.innerHTML = `
     });
 
     if (btnKOT) btnKOT.disabled = !hasUnsentDelta;
-    if (btnPrintKOT) btnPrintKOT.disabled = false;
-    if (btnPrePrint) btnPrePrint.disabled = false;
-    if (btnPay) btnPay.disabled = false;
-    if (btnWACheckout) btnWACheckout.disabled = false;
-  }
+if (btnPrintKOT) btnPrintKOT.disabled = false;
+if (btnPrePrint) btnPrePrint.disabled = false;
+if (btnPay) btnPay.disabled = false;
+if (btnWACheckout) btnWACheckout.disabled = false;
+}
 
-  recalculateCartTotalsUI();
-  updateCheckoutButtonsVisibility();
+recalculateCartTotalsUI();
+updateCheckoutButtonsVisibility();
+updatePreBillButtonVisibility();
 }
 
 export function calculateOrderTotals(cartList = [], discType = "fixed", discValue = 0, orderType = "Dine-in", loyaltyPointsRedeemed = 0) {
@@ -1769,7 +1783,11 @@ export async function printPhysicalKOTSlip(kot) {
 }
 
 export async function printPreBillEstimate() {
-  const currentBill = getActiveBillData();
+    if (!erpState.settings?.preBillEnabled) {
+      showLiveToast("🚫 Pre-Bill Disabled", "Settings වලින් Pre-Bill පහසුකම Tick කර Save කර නැත.", "warning", "fa-lock");
+      return;
+    }
+    const currentBill = getActiveBillData();
   const cartList = currentBill.cart || [];
   if (cartList.length === 0) return;
 
@@ -2869,6 +2887,7 @@ window.confirmTouchNumpad = confirmTouchNumpad;
 
 // Global Window Exports
 window.setTableOrderMode = setTableOrderMode;
+window.updatePreBillButtonVisibility = updatePreBillButtonVisibility;
 window.updateCheckoutButtonsVisibility = updateCheckoutButtonsVisibility;
 window.enqueuePrintJob = enqueuePrintJob;
 window.handleIncomingCloudPrint = handleIncomingCloudPrint;
