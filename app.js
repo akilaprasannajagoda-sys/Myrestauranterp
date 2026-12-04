@@ -263,16 +263,55 @@ export function openPendingOfflineBillsView() {
 }
 window.openPendingOfflineBillsView = openPendingOfflineBillsView;
 
-// 🔄 MASTER SYNC COORDINATOR (RUNS BEFORE ACCEPTING CLOUD SNAPSHOTS)
-export async function syncAllOfflineQueuesSafely() {
-  if (isSyncingAllQueues) return;
-  if (!navigator.onLine || !isFirebaseConnected || !currentTenant) return;
+function withCloudTimeout(promise, ms = 5000) {
+  return Promise.race([
+    promise,
+    new Promise((_, rej) => setTimeout(() => rej(new Error("Cloud Sync Timeout")), ms))
+  ]);
+}
 
+export function markCloudConnectedTrue() {
+  if (!isFirebaseConnected) {
+    isFirebaseConnected = true;
+    updateHeaderCloudStatusBadge();
+  }
+}
+window.markCloudConnectedTrue = markCloudConnectedTrue;
+
+// 🔍 Check if ANY unsynced data exists in Local DB / Hard Disk Vault
+export async function hasPendingLocalDbData() {
+  if (!currentTenant) return false;
+  try {
+    if (window.electronAPI && window.electronAPI.vaultGetInvoices) {
+      const invs = await window.electronAPI.vaultGetInvoices(currentTenant);
+      const settled = await window.electronAPI.vaultGetSettledBills(currentTenant);
+      const dirty = await window.electronAPI.vaultGetDirtyBills(currentTenant);
+      if ((invs && invs.length > 0) || (settled && settled.length > 0) || (dirty && dirty.length > 0)) {
+        return true;
+      }
+    }
+    if (sharedOfflineDB) {
+      const cInv = await sharedOfflineDB.offlineInvoices.where("synced").equals(0).count();
+      const cPetty = await sharedOfflineDB.offlinePettyCash.where("synced").equals(0).count();
+      const cAtt = await sharedOfflineDB.offlineAttendance.where("synced").equals(0).count();
+      if (cInv > 0 || cPetty > 0 || cAtt > 0) return true;
+    }
+  } catch (e) {}
+  return false;
+}
+window.hasPendingLocalDbData = hasPendingLocalDbData;
+
+// 🔄 MASTER SYNC COORDINATOR (forceAttempt = true bypasses stale badge state)
+export async function syncAllOfflineQueuesSafely(forceAttempt = false) {
+  if (isSyncingAllQueues) return;
+  if (!navigator.onLine || !currentTenant) return;
+  if (!isFirebaseConnected && !forceAttempt) return;
+  
   if (!authInstance.currentUser) {
     await triggerBackgroundTerminalAuth();
     if (!authInstance.currentUser) return;
   }
-
+  
   isSyncingAllQueues = true;
   try {
     // 1. First load settled bill locks & clear settled bills on Firebase
@@ -281,7 +320,7 @@ export async function syncAllOfflineQueuesSafely() {
       for (const s of settledList) {
         window._settledOfflineBillKeys.add(s.billKey);
         try {
-          await remove(ref(dbInstance, `tenants/${currentTenant}/activeBills/${s.billKey}`));
+          await withCloudTimeout(remove(ref(dbInstance, `tenants/${currentTenant}/activeBills/${s.billKey}`)), 5000);
           for (const tblNumStr of (s.releasedTableNos || [])) {
             const digits = String(tblNumStr || '').replace(/\D/g, '');
             const tNum = digits ? parseInt(digits, 10) : null;
@@ -290,18 +329,18 @@ export async function syncAllOfflineQueuesSafely() {
               return td && parseInt(td, 10) === tNum;
             });
             if (matchedTable) {
-              await update(ref(dbInstance, `tenants/${currentTenant}/tables/${matchedTable[0]}`), {
+              await withCloudTimeout(update(ref(dbInstance, `tenants/${currentTenant}/tables/${matchedTable[0]}`), {
                 status: "Available",
                 mergedInto: null,
                 mergedWith: null
-              });
+              }), 5000);
             }
           }
           await window.electronAPI.vaultClearSettledBill({ tenantId: currentTenant, billKey: s.billKey });
         } catch (e) {}
       }
     }
-
+    
     // 2. Upload any offline-modified open bills on Main PC (prevent overwrite!)
     if (window.electronAPI && window.electronAPI.vaultGetDirtyBills) {
       const dirtyList = await window.electronAPI.vaultGetDirtyBills(currentTenant);
@@ -311,21 +350,25 @@ export async function syncAllOfflineQueuesSafely() {
           continue;
         }
         try {
-          await set(ref(dbInstance, `tenants/${currentTenant}/activeBills/${d.billKey}`), d.billData);
+          await withCloudTimeout(set(ref(dbInstance, `tenants/${currentTenant}/activeBills/${d.billKey}`), d.billData), 5000);
           if (d.tableNo) {
             const matchedTable = Object.entries(erpState.tables || {}).find(([, t]) => String(t.tableNo) === String(d.tableNo));
             if (matchedTable) {
-              await update(ref(dbInstance, `tenants/${currentTenant}/tables/${matchedTable[0]}`), { status: "Occupied" });
+              await withCloudTimeout(update(ref(dbInstance, `tenants/${currentTenant}/tables/${matchedTable[0]}`), { status: "Occupied" }), 5000);
             }
           }
           await window.electronAPI.vaultClearDirtyBill({ tenantId: currentTenant, billKey: d.billKey });
         } catch (e) {}
       }
     }
-
+    
     // 3. Sync Pending Invoices, Petty Cash & Attendance
     if (POS && POS.syncOfflineInvoicesToCloud) {
-      await POS.syncOfflineInvoicesToCloud();
+      const invRes = await POS.syncOfflineInvoicesToCloud();
+      if (invRes && invRes.synced > 0) {
+        isFirebaseConnected = true;
+        updateHeaderCloudStatusBadge();
+      }
     }
     if (PettyCash && PettyCash.syncOfflinePettyCashToCloud) {
       await PettyCash.syncOfflinePettyCashToCloud();
@@ -333,7 +376,7 @@ export async function syncAllOfflineQueuesSafely() {
     if (Payroll && Payroll.syncOfflineAttendanceToCloud) {
       await Payroll.syncOfflineAttendanceToCloud();
     }
-
+    
     await updatePendingSyncBadgeUI();
   } finally {
     isSyncingAllQueues = false;
@@ -341,21 +384,21 @@ export async function syncAllOfflineQueuesSafely() {
 }
 window.syncAllOfflineQueuesSafely = syncAllOfflineQueuesSafely;
 
-// ⚡ 15-SECOND REAL HEARTBEAT FROM MAIN COUNTER PC ONLY
+// ⚡ 15-SECOND SELF-HEALING HEARTBEAT FROM MAIN COUNTER PC ONLY
 export function startMainPcHeartbeatLoop() {
   if (mainPcHeartbeatTimer) {
     clearInterval(mainPcHeartbeatTimer);
     mainPcHeartbeatTimer = null;
   }
   if (!isMainCounterPC()) return;
-
+  
   const pingNow = async () => {
-    if (!currentTenant || !isFirebaseConnected || !authInstance.currentUser) {
+    if (!currentTenant || !navigator.onLine || !authInstance.currentUser) {
       updateHeaderCloudStatusBadge();
       return;
     }
     try {
-      const timeoutP = new Promise((_, rej) => setTimeout(() => rej(new Error("Ping Timeout")), 4000));
+      const timeoutP = new Promise((_, rej) => setTimeout(() => rej(new Error("Ping Timeout")), 5000));
       await Promise.race([
         update(ref(dbInstance, `tenants/${currentTenant}/systemStatus`), {
           pcOnline: true,
@@ -364,14 +407,19 @@ export function startMainPcHeartbeatLoop() {
         }),
         timeoutP
       ]);
+      const wasOffline = !isFirebaseConnected;
+      isFirebaseConnected = true;
       lastRealPingOkMs = Date.now();
       updateHeaderCloudStatusBadge();
+      if (wasOffline) {
+        syncAllOfflineQueuesSafely(true);
+      }
     } catch (e) {
       isFirebaseConnected = false;
       updateHeaderCloudStatusBadge();
     }
   };
-
+  
   pingNow();
   mainPcHeartbeatTimer = setInterval(pingNow, 15000);
 }
@@ -1256,15 +1304,20 @@ updatePendingSyncBadgeUI();
   }
 });
 
-setInterval(() => {
-  if (navigator.onLine && currentTenant) {
-    if (!authInstance.currentUser) {
-      triggerBackgroundTerminalAuth();
-    } else if (isFirebaseConnected) {
-      syncAllOfflineQueuesSafely();
-    }
+// ⏱️ EVERY 1 MINUTE (60,000ms): Check Local DB & Force Auto-Sync to Cloud!
+setInterval(async () => {
+  if (!navigator.onLine || !currentTenant) return;
+  
+  const hasPending = await hasPendingLocalDbData();
+  if (!hasPending) return;
+  
+  if (!authInstance.currentUser) {
+    await triggerBackgroundTerminalAuth();
   }
-}, 25000);
+  if (authInstance.currentUser) {
+    await syncAllOfflineQueuesSafely(true);
+  }
+}, 60000);
 
 window.addEventListener("online", () => {
   updateHeaderCloudStatusBadge();
