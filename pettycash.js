@@ -80,6 +80,32 @@ export function selectPettyEntryType(type) {
   }
 }
 
+let isSyncingPettyCash = false;
+
+async function savePettyCashOfflineSafe(transactionRecord) {
+  const tempKey = "offline_petty_" + Date.now();
+  if (window.electronAPI && window.electronAPI.vaultAddPetty) {
+    await window.electronAPI.vaultAddPetty({
+      id: tempKey,
+      tenantId: currentTenant,
+      record: transactionRecord
+    });
+  } else if (sharedOfflineDB) {
+    await sharedOfflineDB.offlinePettyCash.add({
+      ...transactionRecord,
+      tenantId: currentTenant,
+      tempKey: tempKey,
+      synced: 0
+    });
+  }
+  if (!erpState.pettyCash) erpState.pettyCash = {};
+  erpState.pettyCash[tempKey] = transactionRecord;
+  closePettyCashModal();
+  renderPettyCashTable();
+  if (window.renderPendingOfflineBillsTable) window.renderPendingOfflineBillsTable();
+  showLiveToast("⚠️ Petty Cash Saved Offline", `Rs. ${transactionRecord.amount.toFixed(2)} Offline සුරැකිණි. Internet ලැබුණු පසු Cloud Sync වේ.`, "warning", "fa-floppy-disk");
+}
+
 export async function handlePettyCashSubmit(e) {
   e.preventDefault();
   const entryType = document.getElementById("pettyEntryType")?.value || "in";
@@ -104,46 +130,77 @@ export async function handlePettyCashSubmit(e) {
   };
   
   try {
-    if (navigator.onLine && dbRef && pushFn && currentTenant) {
-      const pRef = await pushFn(dbRef(`tenants/${currentTenant}/pettyCash`), transactionRecord);
-      if (!erpState.pettyCash) erpState.pettyCash = {};
-      erpState.pettyCash[pRef.key] = transactionRecord;
-      
-      closePettyCashModal();
-      renderPettyCashTable();
-      if (entryType === "in") {
-        showLiveToast("💰 Cash In Recorded", `සුළු මුදල් පෙට්ටියට Rs. ${amount.toFixed(2)} ක් සාර්ථකව එකතු විය.`, "success", "fa-circle-plus");
-      } else {
-        showLiveToast("💸 Expense Recorded", `Rs. ${amount.toFixed(2)} (${category}) වියදම සාර්ථකව සටහන් විය.`, "warning", "fa-wallet");
+    const canCloudWrite = !!(navigator.onLine && window.authInstance?.currentUser && dbRef && pushFn && currentTenant);
+    if (canCloudWrite) {
+      try {
+        const pRef = await Promise.race([
+          pushFn(dbRef(`tenants/${currentTenant}/pettyCash`), transactionRecord),
+          new Promise((_, rej) => setTimeout(() => rej(new Error("Timeout")), 4000))
+        ]);
+        if (!erpState.pettyCash) erpState.pettyCash = {};
+        erpState.pettyCash[pRef.key] = transactionRecord;
+        
+        closePettyCashModal();
+        renderPettyCashTable();
+        if (entryType === "in") {
+          showLiveToast("💰 Cash In Recorded", `සුළු මුදල් පෙට්ටියට Rs. ${amount.toFixed(2)} ක් සාර්ථකව එකතු විය.`, "success", "fa-circle-plus");
+        } else {
+          showLiveToast("💸 Expense Recorded", `Rs. ${amount.toFixed(2)} (${category}) වියදම සාර්ථකව සටහන් විය.`, "warning", "fa-wallet");
+        }
+        return;
+      } catch (cloudErr) {
+        await savePettyCashOfflineSafe(transactionRecord);
+        return;
       }
-    } else if (sharedOfflineDB) {
-      const tempKey = "offline_petty_" + Date.now();
-      await sharedOfflineDB.offlinePettyCash.add({ ...transactionRecord, synced: 0 });
-      if (!erpState.pettyCash) erpState.pettyCash = {};
-      erpState.pettyCash[tempKey] = transactionRecord;
-      
-      closePettyCashModal();
-      renderPettyCashTable();
-      showLiveToast("⚠️ Petty Cash Saved Offline", `Rs. ${amount.toFixed(2)} Offline සුරැකිණි. Internet ලැබුණු පසු Cloud Sync වේ.`, "warning", "fa-floppy-disk");
     }
+    await savePettyCashOfflineSafe(transactionRecord);
   } catch (err) {
     showLiveToast("⚠️ දෝෂයකි", "ගනුදෙනුව සේව් කිරීමේදී දෝෂයක්: " + err.message, "warning", "fa-triangle-exclamation");
   }
 }
 
-// 🔄 SYNC OFFLINE PETTY CASH TO FIREBASE CLOUD
+// 🔄 SYNC OFFLINE PETTY CASH TO FIREBASE CLOUD (TENANT-ISOLATED + VAULT & DEXIE)
 export async function syncOfflinePettyCashToCloud() {
-  if (!navigator.onLine || !sharedOfflineDB || !dbRef || !pushFn || !currentTenant) return;
+  if (isSyncingPettyCash) return;
+  if (!navigator.onLine || !window.authInstance?.currentUser || !dbRef || !pushFn || !currentTenant) return;
+  isSyncingPettyCash = true;
   try {
-    const unsynced = await sharedOfflineDB.offlinePettyCash.where("synced").equals(0).toArray();
-    for (const rec of unsynced) {
-      const cleanRec = { ...rec };
-      delete cleanRec.id;
-      delete cleanRec.synced;
-      await pushFn(dbRef(`tenants/${currentTenant}/pettyCash`), cleanRec);
-      await sharedOfflineDB.offlinePettyCash.delete(rec.id);
+    // 1. Electron Hard-Disk Vault
+    if (window.electronAPI && window.electronAPI.vaultGetPetty) {
+      const vaultList = await window.electronAPI.vaultGetPetty(currentTenant);
+      for (const item of vaultList) {
+        try {
+          await pushFn(dbRef(`tenants/${currentTenant}/pettyCash`), item.record);
+          if (erpState.pettyCash && item.id) delete erpState.pettyCash[item.id];
+          await window.electronAPI.vaultRemovePetty({ tenantId: currentTenant, id: item.id });
+        } catch (err) {}
+      }
     }
-  } catch (e) {}
+    
+    // 2. Dexie Browser / Mobile Storage (Strictly Tenant Isolated)
+    if (sharedOfflineDB) {
+      const unsynced = await sharedOfflineDB.offlinePettyCash.where("synced").equals(0).toArray();
+      for (const rec of unsynced) {
+        if (rec.tenantId && rec.tenantId !== currentTenant) continue;
+        const cleanRec = { ...rec };
+        const tKey = cleanRec.tempKey;
+        delete cleanRec.id;
+        delete cleanRec.synced;
+        delete cleanRec.tenantId;
+        delete cleanRec.tempKey;
+        try {
+          await pushFn(dbRef(`tenants/${currentTenant}/pettyCash`), cleanRec);
+          if (erpState.pettyCash && tKey) delete erpState.pettyCash[tKey];
+          await sharedOfflineDB.offlinePettyCash.delete(rec.id);
+        } catch (err) {}
+      }
+    }
+    
+    renderPettyCashTable();
+    if (window.renderPendingOfflineBillsTable) window.renderPendingOfflineBillsTable();
+  } catch (e) {} finally {
+    isSyncingPettyCash = false;
+  }
 }
 window.addEventListener("online", syncOfflinePettyCashToCloud);
 
@@ -200,10 +257,10 @@ export function getFilteredPettyCashData() {
   let openingBalanceBF = 0;
   const filteredList = [];
 
-  // Sort ALL entries chronologically first
-  const allChronological = Object.entries(erpState.pettyCash || {}).sort(
-    (a, b) => new Date(a[1].timestamp || 0).getTime() - new Date(b[1].timestamp || 0).getTime()
-  );
+  // Sort ALL true petty cash entries chronologically first (Exclude Main Cash Drawer Opening Floats)
+const allChronological = Object.entries(erpState.pettyCash || {})
+  .filter(([, item]) => item && item.isDrawerFloat !== true && item.category !== "Main Cash Drawer Top-up")
+  .sort((a, b) => new Date(a[1].timestamp || 0).getTime() - new Date(b[1].timestamp || 0).getTime());
 
   let cumulativeRunning = 0;
 
@@ -240,7 +297,9 @@ export function renderPettyCashTable() {
   const tbody = document.getElementById("pettyCashTableBody");
   if (!tbody) return;
   
-  const allItems = Object.values(erpState.pettyCash || {});
+  const allItems = Object.values(erpState.pettyCash || {}).filter(
+    item => item && item.isDrawerFloat !== true && item.category !== "Main Cash Drawer Top-up"
+  );
   let grandTotalIn = 0;
   let grandTotalOut = 0;
   
