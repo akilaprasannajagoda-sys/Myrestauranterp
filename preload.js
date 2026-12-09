@@ -31,15 +31,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('customer-display-update', (event, data) => callback(data));
   },
   
-  // 📡 Local LAN Offline Printing Bridges (අන්තර්ජාලය නැතිව Print කිරීමට)
-  getLocalServerInfo: () => ipcRenderer.invoke('get-local-server-info'),
+// 📡 Local LAN Offline Printing Bridges (අන්තර්ජාලය නැතිව Print කිරීමට)
+getLocalServerInfo: () => ipcRenderer.invoke('get-local-server-info'),
   onLanOrderReceived: (callback) => ipcRenderer.on('lan-order-received', (event, data) => callback(data)),
-closeApp: () => ipcRenderer.invoke('close-app'),
+  sendLanOrderAck: (reqId, result) => ipcRenderer.send(`lan-order-ack-${reqId}`, result),
+  minimizeApp: () => ipcRenderer.invoke('minimize-app'),
+  closeApp: () => ipcRenderer.invoke('close-app'),
   
   // 🔒 Permanent Hard-Disk Offline Vault Bridges
-  vaultAddInvoice: (payload) => ipcRenderer.invoke('vault-add-invoice', payload),
+vaultAddInvoice: (payload) => ipcRenderer.invoke('vault-add-invoice', payload),
   vaultGetInvoices: (tenantId) => ipcRenderer.invoke('vault-get-invoices', tenantId),
   vaultMarkInvoiceError: (payload) => ipcRenderer.invoke('vault-mark-invoice-error', payload),
+  vaultUpdateInvoice: (payload) => ipcRenderer.invoke('vault-update-invoice', payload),
   vaultRemoveInvoice: (payload) => ipcRenderer.invoke('vault-remove-invoice', payload),
   vaultGetSettledBills: (tenantId) => ipcRenderer.invoke('vault-get-settled-bills', tenantId),
   vaultClearSettledBill: (payload) => ipcRenderer.invoke('vault-clear-settled-bill', payload),
@@ -53,5 +56,10 @@ closeApp: () => ipcRenderer.invoke('close-app'),
   vaultGetAttendance: (tenantId) => ipcRenderer.invoke('vault-get-attendance', tenantId),
   vaultRemoveAttendance: (payload) => ipcRenderer.invoke('vault-remove-attendance', payload),
   vaultSaveSnapshot: (payload) => ipcRenderer.invoke('vault-save-snapshot', payload),
-  vaultGetSnapshot: (tenantId) => ipcRenderer.invoke('vault-get-snapshot', tenantId)
+  vaultGetSnapshot: (tenantId) => ipcRenderer.invoke('vault-get-snapshot', tenantId),
+  
+  // 🔐 Secure OS-Encrypted Terminal Credentials Bridge
+  saveTerminalCreds: (creds) => ipcRenderer.invoke('auth-save-terminal-creds', creds),
+  getTerminalCreds: () => ipcRenderer.invoke('auth-get-terminal-creds'),
+  clearTerminalCreds: () => ipcRenderer.invoke('auth-clear-terminal-creds')
 });
