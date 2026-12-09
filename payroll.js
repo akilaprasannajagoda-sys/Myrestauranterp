@@ -1016,6 +1016,7 @@ export function renderAttendanceLogsTable() {
   isFetchingAttRange = false;
   renderAttendanceLogsTable();
 });
+}
 
   let list = Object.entries(erpState.attendance || {});
 
