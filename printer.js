@@ -149,8 +149,10 @@ export function formatReceiptRawText(inv, stationLabel = "") {
   text += CMD_BOLD_OFF;
   
   // Payment Breakdown
-  const p = inv.payment || { method: "cash" };
-  if (p.method === "cash") {
+const p = inv.payment || { method: "cash" };
+if (inv.isUnsettledGuestBill) {
+  text += `Status: AWAITING PAYMENT (Guest Bill)\n`;
+} else if (p.method === "cash") {
     const cashStr = parseFloat(p.cashTendered || inv.netTotal).toFixed(2);
     const balStr = parseFloat(p.change || 0).toFixed(2);
     text += `Cash`.padEnd(lineWidth - cashStr.length, " ") + `${cashStr}\n`;
@@ -375,12 +377,13 @@ export function formatPayslipRawText(p) {
 
 // 4. SILENT DIRECT PRINT DISPATCHER (WITH 80MM / 58MM PAPER PROFILE DISPATCH)
 export async function sendDirectSilentPrint(targetDeviceName, rawContent, htmlElementId = "") {
-  const el = htmlElementId ? document.getElementById(htmlElementId) : null;
-  const contentToPrint = el ? el.innerHTML : rawContent;
-  const paperWidth = erpState.settings?.paperWidth || "80mm";
-  
-  // 1. Electron Desktop App (.exe) Environment
-  if (window.electronAPI && window.electronAPI.printSilent) {
+    const el = htmlElementId ? document.getElementById(htmlElementId) : null;
+    const contentToPrint = el ? el.innerHTML : rawContent;
+    const paperWidth = erpState.settings?.paperWidth || "80mm";
+    const isSilentEnabled = erpState.settings?.silentPrintEnabled !== false;
+    
+    // 1. Electron Desktop App (.exe) Environment (Respects silentPrintEnabled toggle when preview element exists)
+    if ((isSilentEnabled || !el) && window.electronAPI && window.electronAPI.printSilent) {
     try {
       const res = await window.electronAPI.printSilent({
         printerName: targetDeviceName,
@@ -415,7 +418,7 @@ export async function sendDirectSilentPrint(targetDeviceName, rawContent, htmlEl
   return true;
 }
 
-// 5. PRINT THERMAL PAYSLIP DISPATCHER (SLOT 5 DEDICATED ROUTING)
+// 5. PRINT THERMAL PAYSLIP DISPATCHER (SLOT 5 DEDICATED ROUTING + FULL EPF/ETF BREAKDOWN)
 export async function printThermalPayslip(payslipData) {
   const hName = (currentTenantInfo?.hotelName || "RESTAURANT ERP").toUpperCase();
   const pHotel = document.getElementById("payslipThermalHotel");
@@ -423,14 +426,25 @@ export async function printThermalPayslip(payslipData) {
   const pId = document.getElementById("ptEmpId");
   const pName = document.getElementById("ptEmpName");
   const pRole = document.getElementById("ptEmpRole");
+  const pEpfNoRow = document.getElementById("ptEpfNoRow");
+  const pEpfNo = document.getElementById("ptEpfNo");
   const pDays = document.getElementById("ptDaysWorked");
   const pBasic = document.getElementById("ptBasic");
   const pOtH = document.getElementById("ptOtHrs");
   const pOtR = document.getElementById("ptOtRate");
   const pOtPay = document.getElementById("ptOtPay");
+  const pAllowanceRow = document.getElementById("ptAllowanceRow");
+  const pAllowances = document.getElementById("ptAllowances");
   const pGross = document.getElementById("ptGross");
+  const pEpfRow = document.getElementById("ptEpfRow");
+  const pEpfEmp = document.getElementById("ptEpfEmp");
   const pAdv = document.getElementById("ptAdvances");
+  const pOtherDeductRow = document.getElementById("ptOtherDeductRow");
+  const pOtherDeduct = document.getElementById("ptOtherDeduct");
   const pNet = document.getElementById("ptNet");
+  const pEmployerBox = document.getElementById("ptEmployerContribBox");
+  const pEmployerEpf = document.getElementById("ptEmployerEpf");
+  const pEmployerEtf = document.getElementById("ptEmployerEtf");
   
   if (pHotel) pHotel.innerText = hName;
   if (pMonth) pMonth.innerText = `Month: ${payslipData.monthStr || ''}`;
@@ -438,15 +452,59 @@ export async function printThermalPayslip(payslipData) {
   if (pName) pName.innerText = payslipData.empName || '';
   if (pRole) pRole.innerText = payslipData.empRole || '';
   if (pDays) pDays.innerText = `${payslipData.daysWorked || 0} Days`;
+  
+  if (payslipData.epfNo) {
+    if (pEpfNoRow) pEpfNoRow.classList.remove("hidden");
+    if (pEpfNo) pEpfNo.innerText = payslipData.epfNo;
+  } else if (pEpfNoRow) {
+    pEpfNoRow.classList.add("hidden");
+  }
+  
   if (pBasic) pBasic.innerText = `Rs. ${parseFloat(payslipData.basic || 0).toFixed(2)}`;
-  if (pOtH) pOtH.innerText = payslipData.otHours || 0;
-  if (pOtR) pOtR.innerText = payslipData.otRate || 0;
+  if (pOtH) pOtH.innerText = parseFloat(payslipData.otHours || 0).toFixed(1);
+  if (pOtR) pOtR.innerText = parseFloat(payslipData.otRate || 0).toFixed(0);
   if (pOtPay) pOtPay.innerText = `+Rs. ${parseFloat(payslipData.otAmount || 0).toFixed(2)}`;
   
-  const gross = parseFloat(payslipData.basic || 0) + parseFloat(payslipData.otAmount || 0) + parseFloat(payslipData.allowances || 0);
+  const allowancesAmt = parseFloat(payslipData.allowances || 0);
+  if (allowancesAmt > 0) {
+    if (pAllowanceRow) pAllowanceRow.classList.remove("hidden");
+    if (pAllowances) pAllowances.innerText = `+Rs. ${allowancesAmt.toFixed(2)}`;
+  } else if (pAllowanceRow) {
+    pAllowanceRow.classList.add("hidden");
+  }
+  
+  const gross = parseFloat(payslipData.grossSalary || (parseFloat(payslipData.basic || 0) + parseFloat(payslipData.otAmount || 0) + allowancesAmt));
   if (pGross) pGross.innerText = `Rs. ${gross.toFixed(2)}`;
+  
+  const epfEmpAmt = parseFloat(payslipData.epfEmployee || 0);
+  if (epfEmpAmt > 0) {
+    if (pEpfRow) pEpfRow.classList.remove("hidden");
+    if (pEpfEmp) pEpfEmp.innerText = `-Rs. ${epfEmpAmt.toFixed(2)}`;
+  } else if (pEpfRow) {
+    pEpfRow.classList.add("hidden");
+  }
+  
   if (pAdv) pAdv.innerText = `-Rs. ${parseFloat(payslipData.advances || 0).toFixed(2)}`;
+  
+  const otherDeductAmt = parseFloat(payslipData.otherDeductions || 0);
+  if (otherDeductAmt > 0) {
+    if (pOtherDeductRow) pOtherDeductRow.classList.remove("hidden");
+    if (pOtherDeduct) pOtherDeduct.innerText = `-Rs. ${otherDeductAmt.toFixed(2)}`;
+  } else if (pOtherDeductRow) {
+    pOtherDeductRow.classList.add("hidden");
+  }
+  
   if (pNet) pNet.innerText = `Rs. ${parseFloat(payslipData.netSalary || 0).toFixed(2)}`;
+  
+  const epfEmprAmt = parseFloat(payslipData.epfEmployer || 0);
+  const etfEmprAmt = parseFloat(payslipData.etfEmployer || 0);
+  if (epfEmprAmt > 0 || etfEmprAmt > 0) {
+    if (pEmployerBox) pEmployerBox.classList.remove("hidden");
+    if (pEmployerEpf) pEmployerEpf.innerText = `Rs. ${epfEmprAmt.toFixed(2)}`;
+    if (pEmployerEtf) pEmployerEtf.innerText = `Rs. ${etfEmprAmt.toFixed(2)}`;
+  } else if (pEmployerBox) {
+    pEmployerBox.classList.add("hidden");
+  }
   
   // 🖨️ ROUTING: DEDICATED SLOT 5 -> SLOT 4 -> SLOT 1 -> DEFAULT
   const pr = erpState.settings?.printers || {};
