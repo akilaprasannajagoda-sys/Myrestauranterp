@@ -34,23 +34,29 @@ export function generateCollisionProofIssueNumber() {
   return `ISS-${dStr}-${timePart}${salt}`;
 }
 
-// 🔄 SUB-TAB SWITCHER: STOCK VS STORE ISSUE HISTORY
+// 🔄 SUB-TAB SWITCHER: STOCK VS STORE ISSUES VS WASTAGE HISTORY
 export function switchInventorySubTab(tabName) {
   const stockSec = document.getElementById("invSection-stock");
   const issueSec = document.getElementById("invSection-issues");
+  const wasteSec = document.getElementById("invSection-wastage");
   const stockBtn = document.getElementById("invSubTab-stock");
   const issueBtn = document.getElementById("invSubTab-issues");
-
+  const wasteBtn = document.getElementById("invSubTab-wastage");
+  
+  const inactiveBtn = "px-4 py-2 rounded-xl text-gray-600 hover:text-gray-900 font-bold cursor-pointer transition";
+  const activeBtn = "px-4 py-2 rounded-xl bg-indigo-600 text-white shadow-sm font-bold cursor-pointer transition";
+  
+  if (stockSec) stockSec.classList.add("hidden");
+  if (issueSec) issueSec.classList.add("hidden");
+  if (wasteSec) wasteSec.classList.add("hidden");
+  if (stockBtn) stockBtn.className = inactiveBtn;
+  if (issueBtn) issueBtn.className = inactiveBtn;
+  if (wasteBtn) wasteBtn.className = inactiveBtn;
+  
   if (tabName === "issues") {
-    if (stockSec) stockSec.classList.add("hidden");
     if (issueSec) issueSec.classList.remove("hidden");
-    if (stockBtn) {
-      stockBtn.className = "px-4 py-2 rounded-xl text-gray-600 hover:text-gray-900 font-bold cursor-pointer transition";
-    }
-    if (issueBtn) {
-      issueBtn.className = "px-4 py-2 rounded-xl bg-indigo-600 text-white shadow-sm font-bold cursor-pointer transition";
-    }
-
+    if (issueBtn) issueBtn.className = activeBtn;
+    
     const fromDateInput = document.getElementById("storeIssueFilterFromDate");
     const toDateInput = document.getElementById("storeIssueFilterToDate");
     if (fromDateInput && !fromDateInput.value) {
@@ -61,15 +67,23 @@ export function switchInventorySubTab(tabName) {
       toDateInput.value = getLocalDateString();
     }
     renderStoreIssueHistoryTable();
+  } else if (tabName === "wastage") {
+    if (wasteSec) wasteSec.classList.remove("hidden");
+    if (wasteBtn) wasteBtn.className = "px-4 py-2 rounded-xl bg-red-600 text-white shadow-sm font-bold cursor-pointer transition";
+    
+    const fromDateInput = document.getElementById("wastageFilterFromDate");
+    const toDateInput = document.getElementById("wastageFilterToDate");
+    if (fromDateInput && !fromDateInput.value) {
+      const now = new Date();
+      fromDateInput.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+    }
+    if (toDateInput && !toDateInput.value) {
+      toDateInput.value = getLocalDateString();
+    }
+    renderWastageHistoryTable();
   } else {
-    if (issueSec) issueSec.classList.add("hidden");
     if (stockSec) stockSec.classList.remove("hidden");
-    if (issueBtn) {
-      issueBtn.className = "px-4 py-2 rounded-xl text-gray-600 hover:text-gray-900 font-bold cursor-pointer transition";
-    }
-    if (stockBtn) {
-      stockBtn.className = "px-4 py-2 rounded-xl bg-indigo-600 text-white shadow-sm font-bold cursor-pointer transition";
-    }
+    if (stockBtn) stockBtn.className = activeBtn;
     renderRawCategoryFilterUI();
     renderRawStockTable();
   }
@@ -850,11 +864,111 @@ export async function handleWastageSubmit(e) {
       erpState.wastageLogs[wRef.key] = wastagePayload;
     }
 
-    closeWastageModal();
+closeWastageModal();
     renderRawStockTable();
+    renderWastageHistoryTable();
     showLiveToast("🗑️ Wastage Deducted", "නරක් වූ අමුද්‍රව්‍ය තොගයෙන් සාර්ථකව අඩු කරන ලදී.", "warning", "fa-trash-can");
   } catch (err) {
     showLiveToast("⚠️ දෝෂයකි", "Wastage සටහන් කිරීමේදී දෝෂයක්: " + err.message, "warning", "fa-triangle-exclamation");
+  }
+}
+
+// 9. WASTAGE & SPOILAGE AUDIT TABLE & RESTOCK DELETE ENGINE
+export function renderWastageHistoryTable() {
+  const tbody = document.getElementById("wastageHistoryTableBody");
+  const countBadge = document.getElementById("wastageHistoryCountBadge");
+  const totalLossEl = document.getElementById("wastageHistoryTotalLossVal");
+  if (!tbody) return;
+
+  const fromDate = document.getElementById("wastageFilterFromDate")?.value;
+  const toDate = document.getElementById("wastageFilterToDate")?.value;
+  const reasonFilter = document.getElementById("wastageFilterReason")?.value || "ALL";
+
+  let list = Object.entries(erpState.wastageLogs || {});
+
+  if (fromDate) list = list.filter(([id, w]) => (w.date || (w.timestamp ? w.timestamp.split("T")[0] : '')) >= fromDate);
+  if (toDate) list = list.filter(([id, w]) => (w.date || (w.timestamp ? w.timestamp.split("T")[0] : '')) <= toDate);
+
+  if (reasonFilter !== "ALL") {
+    list = list.filter(([id, w]) => Array.isArray(w.items) && w.items.some(i => (i.reason || "").includes(reasonFilter)));
+  }
+
+  let totalLossSum = 0;
+  list.forEach(([id, w]) => {
+    totalLossSum += parseFloat(w.totalLossAmount || 0);
+  });
+
+  if (countBadge) countBadge.innerText = `${list.length} Logs`;
+  if (totalLossEl) totalLossEl.innerText = `Rs. ${totalLossSum.toFixed(2)}`;
+
+  if (list.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="6" class="text-center py-10 text-gray-400">නාස්ති වූ වාර්තා (Wastage Logs) හමු නොවීය...</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = "";
+  list.sort((a, b) => new Date(b[1].timestamp || b[1].date).getTime() - new Date(a[1].timestamp || a[1].date).getTime());
+
+  list.forEach(([id, w]) => {
+    const itemsSummary = (w.items || []).map(i => `${i.rawName} (${i.qty} ${i.unit} - ${i.reason})`).join(", ");
+
+    const tr = document.createElement("tr");
+    tr.className = "hover:bg-red-50/40 border-b border-gray-100";
+    tr.innerHTML = `
+      <td class="p-3.5 font-semibold text-gray-600">${w.date || (w.timestamp ? w.timestamp.split("T")[0] : '-')}</td>
+      <td class="p-3.5 font-bold text-gray-800">${w.reportedBy || 'Staff'}</td>
+      <td class="p-3.5 text-gray-700 truncate max-w-xs" title="${itemsSummary}">${itemsSummary || '-'}</td>
+      <td class="p-3.5 text-right font-black text-red-600">Rs. ${parseFloat(w.totalLossAmount || 0).toFixed(2)}</td>
+      <td class="p-3.5 text-gray-500 text-[11px] truncate max-w-xs">${w.generalNote || '-'}</td>
+      <td class="p-3.5 text-right">
+        <button type="button" onclick="deleteWastageLog('${id}')" title="Revert Wastage & Restock" class="bg-red-50 text-red-600 hover:bg-red-600 hover:text-white border border-red-200 px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer">
+          <i class="fa-solid fa-trash mr-1"></i> Revert
+        </button>
+      </td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+// 🛡️ REVERT WASTAGE: RESTOCKS RAW MATERIALS ATOMICALLY & REMOVES LOG
+export async function deleteWastageLog(id) {
+  const wLog = erpState.wastageLogs?.[id];
+  if (!wLog) return;
+
+  if (!confirm(`මෙම Wastage සටහන (Rs. ${parseFloat(wLog.totalLossAmount || 0).toFixed(2)}) ඉවත් කර, අමුද්‍රව්‍ය නැවත Stock එකට එකතු කිරීමට (Restock) අවශ්‍යද?`)) {
+    return;
+  }
+
+  try {
+    if (dbRef && currentTenant) {
+      for (const it of (wLog.items || [])) {
+        if (transactionFn) {
+          await transactionFn(dbRef(`tenants/${currentTenant}/rawItems/${it.rawId}/stock`), (currentStock) => {
+            const prev = (currentStock === null || isNaN(currentStock)) ? 0 : parseFloat(currentStock);
+            return parseFloat((prev + it.qty).toFixed(3));
+          });
+        } else if (updateFn) {
+          const currentStock = parseFloat(erpState.rawItems[it.rawId]?.stock || 0);
+          await updateFn(dbRef(`tenants/${currentTenant}/rawItems/${it.rawId}`), {
+            stock: parseFloat((currentStock + it.qty).toFixed(3))
+          });
+        }
+        if (erpState.rawItems[it.rawId]) {
+          erpState.rawItems[it.rawId].stock = parseFloat(((parseFloat(erpState.rawItems[it.rawId].stock || 0)) + it.qty).toFixed(3));
+        }
+      }
+
+      if (removeFn) {
+        await removeFn(dbRef(`tenants/${currentTenant}/wastageLogs/${id}`));
+      }
+    }
+
+    if (erpState.wastageLogs) delete erpState.wastageLogs[id];
+    renderWastageHistoryTable();
+    renderRawStockTable();
+    showLiveToast("✅ Wastage Reverted", "සටහන ඉවත් කර අමුද්‍රව්‍ය නැවත Stock එකට එකතු කරන ලදී.", "success", "fa-rotate-left");
+  } catch (err) {
+    showLiveToast("⚠️ දෝෂයකි", "Wastage ඉවත් කිරීමේදී දෝෂයක්: " + err.message, "warning", "fa-triangle-exclamation");
   }
 }
 
@@ -885,3 +999,5 @@ window.openWastageModal = openWastageModal;
 window.closeWastageModal = closeWastageModal;
 window.addWastageItemRow = addWastageItemRow;
 window.handleWastageSubmit = handleWastageSubmit;
+window.renderWastageHistoryTable = renderWastageHistoryTable;
+window.deleteWastageLog = deleteWastageLog;
