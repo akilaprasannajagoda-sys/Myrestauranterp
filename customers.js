@@ -348,8 +348,12 @@ export async function submitLoyaltyAdjustment(e) {
   }
 }
 
-// 7. POS CUSTOMER SELECTION & ATTACHMENT
+//// 7. POS CUSTOMER SELECTION & ATTACHMENT
 export function onPosCustomerSearch(input) {
+  if (window.isCurrentBillLocked && window.isCurrentBillLocked()) {
+    if (input) input.value = "";
+    return;
+  }
   const query = (input?.value || "").toLowerCase().trim();
   const dropdown = document.getElementById("posCustomerSearchResults");
   if (!dropdown) return;
@@ -390,6 +394,10 @@ export function onPosCustomerSearch(input) {
 }
 
 export function selectCustomerForCurrentBill(customerId) {
+  if (window.isCurrentBillLocked && window.isCurrentBillLocked()) {
+    showLiveToast("🔒 බිල Lock කර ඇත!", "Guest Bill Print කර ඇති බැවින් Customer වෙනස් කළ නොහැක.", "warning", "fa-lock");
+    return;
+  }
   const cust = erpState.customers?.[customerId];
   const dropdown = document.getElementById("posCustomerSearchResults");
   if (dropdown) {
@@ -438,6 +446,10 @@ export function selectCustomerForCurrentBill(customerId) {
 }
 
 export function removeCustomerFromCurrentBill() {
+  if (window.isCurrentBillLocked && window.isCurrentBillLocked()) {
+    showLiveToast("🔒 බිල Lock කර ඇත!", "Guest Bill Print කර ඇති බැවින් Customer ඉවත් කළ නොහැක.", "warning", "fa-lock");
+    return;
+  }
   const badgeContainer = document.getElementById("posSelectedCustomerBadge");
   const hiddenId = document.getElementById("posAttachedCustomerId");
   const redeemBox = document.getElementById("posLoyaltyRedeemBox");
