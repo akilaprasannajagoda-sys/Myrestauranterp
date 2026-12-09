@@ -38,7 +38,8 @@ export const erpState = {
     cslRate: 2.5,
     shiftHours: 8.0,
     paperWidth: "80mm", // 🛡️ Default Thermal Paper Width
-    inventoryMode: "recipe", // "recipe" (Auto-deduct by Recipe) හෝ "issue" (Daily Store Issue)
+  billSettleMode: "direct", // "direct" (1-Step) හෝ "two_step" (Guest Bill -> Settle Payment)
+  inventoryMode: "recipe", // "recipe" (Auto-deduct by Recipe) හෝ "issue" (Daily Store Issue)
     loyaltyEnabled: true,
     loyaltyRate: 100, // Rs. 100 spent = 1 Loyalty Point
     silentPrintEnabled: true,
