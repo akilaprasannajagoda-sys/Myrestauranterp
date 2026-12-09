@@ -501,6 +501,11 @@ visibility: visible;
   <span id="headerCloudStatusText">Checking...</span>
 </span>
 
+<!-- 🗕 MINIMIZE APP BUTTON -->
+<button type="button" onclick="minimizeApplication()" title="Minimize Window (මෘදුකාංගය පහළට ගැනීම)" class="w-9 h-9 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 hover:text-gray-900 border border-gray-200 flex items-center justify-center transition shadow-2xs cursor-pointer">
+  <i class="fa-solid fa-window-minimize text-xs mb-1"></i>
+</button>
+
 <!-- 🚪 DEDICATED FULLSCREEN EXIT BUTTON -->
 <button type="button" onclick="closeApplication()" title="Exit Restaurant ERP (මෘදුකාංගයෙන් ඉවත් වීම)" class="w-9 h-9 rounded-xl bg-red-50 hover:bg-red-600 text-red-600 hover:text-white border border-red-200 flex items-center justify-center transition shadow-2xs cursor-pointer">
   <i class="fa-solid fa-power-off text-sm"></i>
@@ -515,12 +520,17 @@ visibility: visible;
   <div id="viewPos" class="flex flex-col h-full overflow-hidden gap-1 pb-0.5">
     
     <!-- Top Compact Bill Tabs Bar -->
-    <div class="bg-white p-1 px-2.5 rounded-xl border border-gray-200 shadow-2xs flex items-center justify-between gap-2 shrink-0">
-      <div id="billTabsList" class="flex gap-1.5 overflow-x-auto no-scrollbar py-0.5 flex-1"></div>
-      <button onclick="addNewBillTab()" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg text-xs font-bold shadow-2xs transition flex items-center gap-1 whitespace-nowrap cursor-pointer">
-        <i class="fa-solid fa-plus text-[10px]"></i> New Bill
-      </button>
-    </div>
+<div class="bg-white p-1 px-2.5 rounded-xl border border-gray-200 shadow-2xs flex items-center justify-between gap-2 shrink-0">
+  <div id="billTabsList" class="flex gap-1.5 overflow-x-auto no-scrollbar py-0.5 flex-1"></div>
+  <div class="flex items-center gap-1.5 shrink-0">
+    <button type="button" id="btnOpenShiftFloat" onclick="openShiftFloatModal()" title="Morning Shift Opening Drawer Float" class="bg-amber-500 hover:bg-amber-600 text-white px-2.5 py-1 rounded-lg text-xs font-bold shadow-2xs transition flex items-center gap-1 whitespace-nowrap cursor-pointer">
+      <i class="fa-solid fa-vault text-[10px]"></i> Float
+    </button>
+    <button onclick="addNewBillTab()" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg text-xs font-bold shadow-2xs transition flex items-center gap-1 whitespace-nowrap cursor-pointer">
+      <i class="fa-solid fa-plus text-[10px]"></i> New Bill
+    </button>
+  </div>
+</div>
     
    <!-- Main POS Two-Column Split (100% Height Locked) -->
 <div id="posMainSplit" class="flex-1 flex flex-col gap-1.5 min-h-0 overflow-hidden">
@@ -571,14 +581,20 @@ visibility: visible;
         <span id="currentBillSubtitle" class="text-[9.5px] text-gray-500 font-bold block leading-tight truncate">Dine-in (Table: N/A)</span>
       </div>
       <div class="flex items-center gap-1 shrink-0">
-        <button type="button" onclick="openSplitBillModal()" title="Split Bill" class="text-[11px] bg-purple-50 text-purple-700 hover:bg-purple-100 font-extrabold px-2 py-1 rounded-lg border border-purple-200 transition cursor-pointer active:scale-95">
-          <i class="fa-solid fa-scissors mr-0.5"></i> Split
-        </button>
-        <button type="button" onclick="clearCurrentCart()" class="text-[11px] bg-red-50 text-red-600 hover:bg-red-100 font-extrabold px-2 py-1 rounded-lg border border-red-200 transition cursor-pointer active:scale-95">
-          Clear
-        </button>
-      </div>
-    </div>
+  <button type="button" onclick="openSplitBillModal()" title="Split Bill" class="text-[11px] bg-purple-50 text-purple-700 hover:bg-purple-100 font-extrabold px-2 py-1 rounded-lg border border-purple-200 transition cursor-pointer active:scale-95">
+    <i class="fa-solid fa-scissors mr-0.5"></i> Split
+  </button>
+  <button type="button" id="btnClearCurrentCart" onclick="clearCurrentCart()" class="text-[11px] bg-red-50 text-red-600 hover:bg-red-100 font-extrabold px-2 py-1 rounded-lg border border-red-200 transition cursor-pointer active:scale-95">
+    Clear
+  </button>
+</div>
+</div>
+
+<!-- 🔒 2-Step Guest Bill Locked Banner -->
+<div id="posGuestBillPrintedBanner" class="hidden p-1.5 rounded-xl bg-amber-100 border border-amber-400 text-amber-950 text-[10px] font-black flex items-center justify-between gap-1">
+  <span><i class="fa-solid fa-lock text-amber-700 mr-1"></i> Guest Bill Printed (<span id="posGuestBillNoLabel" class="font-mono">-</span>) - Awaiting Cash/Card</span>
+  <span class="bg-amber-600 text-white px-1.5 py-0.2 rounded text-[8.5px] uppercase">Locked</span>
+</div>
     
     <!-- Customer CRM Bar -->
     <div class="bg-gray-50 p-1 rounded-xl border border-gray-200 space-y-1 text-xs">
@@ -677,92 +693,123 @@ visibility: visible;
   </button>
 </div>
     
-    <!-- Payment Methods Tabs (5 Large Touch Tabs) -->
-    <div class="grid grid-cols-5 gap-1">
-      <button type="button" onclick="selectPayMethod('cash')" id="payTab-cash" class="pay-method-tab py-1.5 rounded-lg border-2 border-blue-600 bg-blue-50 text-blue-700 font-extrabold text-[10px] flex flex-col items-center cursor-pointer active:scale-95">
-        Cash
-      </button>
-      <button type="button" onclick="selectPayMethod('card')" id="payTab-card" class="pay-method-tab py-1.5 rounded-lg border-2 border-gray-200 bg-gray-50 text-gray-600 font-extrabold text-[10px] flex flex-col items-center cursor-pointer active:scale-95">
-        Card
-      </button>
-      <button type="button" onclick="selectPayMethod('transfer')" id="payTab-transfer" class="pay-method-tab py-1.5 rounded-lg border-2 border-gray-200 bg-gray-50 text-gray-600 font-extrabold text-[10px] flex flex-col items-center cursor-pointer active:scale-95">
-        Transfer
-      </button>
-      <button type="button" onclick="selectPayMethod('split')" id="payTab-split" class="pay-method-tab py-1.5 rounded-lg border-2 border-gray-200 bg-gray-50 text-gray-600 font-extrabold text-[10px] flex flex-col items-center cursor-pointer active:scale-95">
-        Split
-      </button>
-      <button type="button" onclick="selectPayMethod('credit')" id="payTab-credit" class="pay-method-tab py-1.5 rounded-lg border-2 border-gray-200 bg-gray-50 text-gray-600 font-extrabold text-[10px] flex flex-col items-center cursor-pointer active:scale-95">
-        Credit
-      </button>
-    </div>
-    
-    <!-- Touch Payment Input Boxes -->
-    <div id="paymentDetailsBox" class="bg-gray-50 p-1.5 rounded-xl border border-gray-200 space-y-1">
-      <div id="payFields-cash" class="space-y-1">
-        <div class="flex items-center justify-between gap-1">
-          <span class="text-[11px] text-gray-700 font-extrabold whitespace-nowrap">Cash Received:</span>
-          <div class="flex items-center gap-1">
-            <input type="number" step="10" id="cashTendered" placeholder="0.00" onclick="openTouchNumpad('cashTendered', 'Cash Received (Rs.)')" oninput="calculateCashChange()" class="w-24 py-1 px-2 border-2 border-gray-300 rounded-lg text-xs font-black text-right outline-none bg-white font-mono cursor-pointer">
-            <button type="button" onclick="openTouchNumpad('cashTendered', 'Cash Received (Rs.)')" title="Open Touch Keypad" class="py-1 px-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold shadow-xs cursor-pointer active:scale-95">
-              <i class="fa-solid fa-calculator"></i>
-            </button>
-          </div>
-        </div>
-        
-        <div class="grid grid-cols-4 gap-1">
-          <button type="button" onclick="setQuickCashAmount(500)" class="py-1.5 bg-white hover:bg-gray-100 border-2 border-gray-300 rounded-lg text-[11px] font-black text-gray-800 shadow-2xs cursor-pointer active:scale-95">500</button>
-          <button type="button" onclick="setQuickCashAmount(1000)" class="py-1.5 bg-white hover:bg-gray-100 border-2 border-gray-300 rounded-lg text-[11px] font-black text-gray-800 shadow-2xs cursor-pointer active:scale-95">1,000</button>
-          <button type="button" onclick="setQuickCashAmount(5000)" class="py-1.5 bg-white hover:bg-gray-100 border-2 border-gray-300 rounded-lg text-[11px] font-black text-gray-800 shadow-2xs cursor-pointer active:scale-95">5,000</button>
-          <button type="button" onclick="setQuickCashAmount('exact')" class="py-1.5 bg-green-100 hover:bg-green-200 border-2 border-green-400 text-green-900 rounded-lg text-[11px] font-black shadow-2xs cursor-pointer active:scale-95">Exact</button>
-        </div>
-        
-        <div class="flex items-center justify-between text-xs pt-0.5 border-t border-gray-200 leading-none">
-          <span class="text-gray-600 font-bold text-[11px]">Change (ඉතිරි):</span>
-          <span id="cashChangeVal" class="font-black text-green-600 text-xs">Rs. 0.00</span>
+    <!-- POS Checkout & Payment Wrapper (Hidden for Waiters) -->
+<div id="posCheckoutActionsWrapper" class="space-y-1">
+  <!-- Payment Methods Tabs (5 Large Touch Tabs) -->
+  <div class="grid grid-cols-5 gap-1">
+    <button type="button" onclick="selectPayMethod('cash')" id="payTab-cash" class="pay-method-tab py-1.5 rounded-lg border-2 border-blue-600 bg-blue-50 text-blue-700 font-extrabold text-[10px] flex flex-col items-center cursor-pointer active:scale-95">
+      Cash
+    </button>
+    <button type="button" onclick="selectPayMethod('card')" id="payTab-card" class="pay-method-tab py-1.5 rounded-lg border-2 border-gray-200 bg-gray-50 text-gray-600 font-extrabold text-[10px] flex flex-col items-center cursor-pointer active:scale-95">
+      Card
+    </button>
+    <button type="button" onclick="selectPayMethod('transfer')" id="payTab-transfer" class="pay-method-tab py-1.5 rounded-lg border-2 border-gray-200 bg-gray-50 text-gray-600 font-extrabold text-[10px] flex flex-col items-center cursor-pointer active:scale-95">
+      Transfer
+    </button>
+    <button type="button" onclick="selectPayMethod('split')" id="payTab-split" class="pay-method-tab py-1.5 rounded-lg border-2 border-gray-200 bg-gray-50 text-gray-600 font-extrabold text-[10px] flex flex-col items-center cursor-pointer active:scale-95">
+      Split
+    </button>
+    <button type="button" onclick="selectPayMethod('credit')" id="payTab-credit" class="pay-method-tab py-1.5 rounded-lg border-2 border-gray-200 bg-gray-50 text-gray-600 font-extrabold text-[10px] flex flex-col items-center cursor-pointer active:scale-95">
+      Credit
+    </button>
+  </div>
+  
+  <!-- Touch Payment Input Boxes -->
+  <div id="paymentDetailsBox" class="bg-gray-50 p-1.5 rounded-xl border border-gray-200 space-y-1">
+    <div id="payFields-cash" class="space-y-1">
+      <div class="flex items-center justify-between gap-1">
+        <span class="text-[11px] text-gray-700 font-extrabold whitespace-nowrap">Cash Received:</span>
+        <div class="flex items-center gap-1">
+          <input type="number" step="10" id="cashTendered" placeholder="0.00" onclick="openTouchNumpad('cashTendered', 'Cash Received (Rs.)')" oninput="calculateCashChange()" class="w-24 py-1 px-2 border-2 border-gray-300 rounded-lg text-xs font-black text-right outline-none bg-white font-mono cursor-pointer">
+          <button type="button" onclick="openTouchNumpad('cashTendered', 'Cash Received (Rs.)')" title="Open Touch Keypad" class="py-1 px-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold shadow-xs cursor-pointer active:scale-95">
+            <i class="fa-solid fa-calculator"></i>
+          </button>
         </div>
       </div>
       
-      <div id="payFields-card" class="hidden grid grid-cols-2 gap-1.5">
-        <select id="cardType" class="p-1.5 border rounded-lg text-xs bg-white font-bold outline-none">
-          <option value="Visa">Visa</option>
-          <option value="MasterCard">MasterCard</option>
-          <option value="AMEX">AMEX</option>
-          <option value="FriMi/Genie">FriMi / Genie</option>
-          <option value="OtherCard">Other Card</option>
-        </select>
-        <input type="text" maxlength="4" id="cardLast4" placeholder="Last 4 Digits" onclick="openTouchNumpad('cardLast4', 'Card Last 4 Digits')" class="p-1.5 border rounded-lg text-xs font-mono font-bold text-center bg-white outline-none cursor-pointer">
+      <div class="grid grid-cols-4 gap-1">
+        <button type="button" onclick="setQuickCashAmount(500)" class="py-1.5 bg-white hover:bg-gray-100 border-2 border-gray-300 rounded-lg text-[11px] font-black text-gray-800 shadow-2xs cursor-pointer active:scale-95">500</button>
+        <button type="button" onclick="setQuickCashAmount(1000)" class="py-1.5 bg-white hover:bg-gray-100 border-2 border-gray-300 rounded-lg text-[11px] font-black text-gray-800 shadow-2xs cursor-pointer active:scale-95">1,000</button>
+        <button type="button" onclick="setQuickCashAmount(5000)" class="py-1.5 bg-white hover:bg-gray-100 border-2 border-gray-300 rounded-lg text-[11px] font-black text-gray-800 shadow-2xs cursor-pointer active:scale-95">5,000</button>
+        <button type="button" onclick="setQuickCashAmount('exact')" class="py-1.5 bg-green-100 hover:bg-green-200 border-2 border-green-400 text-green-900 rounded-lg text-[11px] font-black shadow-2xs cursor-pointer active:scale-95">Exact</button>
       </div>
       
-      <div id="payFields-transfer" class="hidden">
-        <input type="text" id="transferRef" placeholder="Transaction / Ref ID" onclick="openTouchKeyboard('transferRef', 'Transfer Ref ID', 'text')" class="w-full p-1.5 border rounded-lg text-xs font-mono font-bold bg-white outline-none cursor-pointer">
-      </div>
-      
-      <div id="payFields-split" class="hidden space-y-1 text-xs">
-        <div class="grid grid-cols-2 gap-1.5">
-          <input type="number" step="10" id="splitPayCash" placeholder="Cash Rs." onclick="openTouchNumpad('splitPayCash', 'Split Cash (Rs.)')" oninput="calculateSplitPaymentBalance()" class="p-1.5 border rounded-lg text-xs font-bold bg-white outline-none cursor-pointer">
-          <input type="number" step="10" id="splitPayCard" placeholder="Card Rs." onclick="openTouchNumpad('splitPayCard', 'Split Card (Rs.)')" oninput="calculateSplitPaymentBalance()" class="p-1.5 border rounded-lg text-xs font-bold bg-white outline-none cursor-pointer">
-        </div>
-        <div class="flex justify-between text-[10px] px-1">
-          <span class="font-bold text-gray-500">Remaining:</span>
-          <span id="splitPayRemainingVal" class="font-black text-red-600">Rs. 0.00</span>
-        </div>
-      </div>
-      
-      <div id="payFields-credit" class="hidden grid grid-cols-2 gap-1.5">
-        <input type="text" id="creditCustomerName" placeholder="Name" onclick="openTouchKeyboard('creditCustomerName', 'Customer Name', 'text')" class="p-1.5 border rounded-lg text-xs font-bold bg-white outline-none cursor-pointer">
-        <input type="text" id="creditCustomerPhone" placeholder="Phone" onclick="openTouchNumpad('creditCustomerPhone', 'Customer Phone')" class="p-1.5 border rounded-lg text-xs font-bold bg-white outline-none cursor-pointer">
+      <div class="flex items-center justify-between text-xs pt-0.5 border-t border-gray-200 leading-none">
+        <span class="text-gray-600 font-bold text-[11px]">Change (ඉතිරි):</span>
+        <span id="cashChangeVal" class="font-black text-green-600 text-xs">Rs. 0.00</span>
       </div>
     </div>
     
-    <!-- Final Action Buttons: Print Bill & WhatsApp Bill -->
-    <div class="grid grid-cols-2 gap-1.5 pt-0.5">
-      <button type="button" onclick="processOrder(false)" id="btnCheckout" disabled class="bg-blue-600 hover:bg-blue-700 disabled:bg-gray-200 disabled:text-gray-400 text-white font-black py-2.5 rounded-xl text-xs shadow-md transition flex justify-center items-center gap-1.5 cursor-pointer active:scale-95">
-        <i class="fa-solid fa-print"></i> Print Bill
+    <div id="payFields-card" class="hidden grid grid-cols-2 gap-1.5">
+      <select id="cardType" class="p-1.5 border rounded-lg text-xs bg-white font-bold outline-none">
+        <option value="Visa">Visa</option>
+        <option value="MasterCard">MasterCard</option>
+        <option value="AMEX">AMEX</option>
+        <option value="FriMi/Genie">FriMi / Genie</option>
+        <option value="OtherCard">Other Card</option>
+      </select>
+      <input type="text" maxlength="4" id="cardLast4" placeholder="Last 4 Digits" onclick="openTouchNumpad('cardLast4', 'Card Last 4 Digits')" class="p-1.5 border rounded-lg text-xs font-mono font-bold text-center bg-white outline-none cursor-pointer">
+    </div>
+    
+    <div id="payFields-transfer" class="hidden">
+      <input type="text" id="transferRef" placeholder="Transaction / Ref ID" onclick="openTouchKeyboard('transferRef', 'Transfer Ref ID', 'text')" class="w-full p-1.5 border rounded-lg text-xs font-mono font-bold bg-white outline-none cursor-pointer">
+    </div>
+    
+    <div id="payFields-split" class="hidden space-y-1 text-xs">
+  <div class="grid grid-cols-3 gap-1">
+    <input type="number" step="10" id="splitPayCash" placeholder="Cash Rs." onclick="openTouchNumpad('splitPayCash', 'Split Cash (Rs.)')" oninput="calculateSplitPaymentBalance()" class="p-1.5 border rounded-lg text-xs font-bold bg-white outline-none cursor-pointer">
+    <input type="number" step="10" id="splitPayCard" placeholder="Card Rs." onclick="openTouchNumpad('splitPayCard', 'Split Card (Rs.)')" oninput="calculateSplitPaymentBalance()" class="p-1.5 border rounded-lg text-xs font-bold bg-white outline-none cursor-pointer">
+    <select id="splitCardType" class="p-1 border rounded-lg text-[10.5px] bg-white font-bold outline-none">
+      <option value="Visa">Visa</option>
+      <option value="MasterCard">Master</option>
+      <option value="AMEX">AMEX</option>
+      <option value="FriMi/Genie">FriMi</option>
+      <option value="OtherCard">Other</option>
+    </select>
+  </div>
+  <div class="flex justify-between text-[10px] px-1">
+    <span class="font-bold text-gray-500">Remaining:</span>
+    <span id="splitPayRemainingVal" class="font-black text-red-600">Rs. 0.00</span>
+  </div>
+</div>
+    
+    <div id="payFields-credit" class="hidden grid grid-cols-2 gap-1.5">
+      <input type="text" id="creditCustomerName" placeholder="Name" onclick="openTouchKeyboard('creditCustomerName', 'Customer Name', 'text')" class="p-1.5 border rounded-lg text-xs font-bold bg-white outline-none cursor-pointer">
+      <input type="text" id="creditCustomerPhone" placeholder="Phone" onclick="openTouchNumpad('creditCustomerPhone', 'Customer Phone')" class="p-1.5 border rounded-lg text-xs font-bold bg-white outline-none cursor-pointer">
+    </div>
+  </div>
+  
+  <!-- MODE 1 (1-Step Direct Settlement): Print Bill & WhatsApp -->
+  <div id="posDirectCheckoutRow" class="grid grid-cols-2 gap-1.5 pt-0.5">
+    <button type="button" onclick="processOrder(false)" id="btnCheckout" disabled class="bg-blue-600 hover:bg-blue-700 disabled:bg-gray-200 disabled:text-gray-400 text-white font-black py-2.5 rounded-xl text-xs shadow-md transition flex justify-center items-center gap-1.5 cursor-pointer active:scale-95">
+      <i class="fa-solid fa-print"></i> Print Bill
+    </button>
+    <button type="button" onclick="processOrder(true)" id="btnWhatsAppCheckout" disabled class="bg-green-600 hover:bg-green-700 disabled:bg-gray-200 disabled:text-gray-400 text-white font-black py-2.5 rounded-xl text-xs shadow-md transition flex justify-center items-center gap-1.5 cursor-pointer active:scale-95">
+      <i class="fa-brands fa-whatsapp text-sm"></i> WhatsApp
+    </button>
+  </div>
+  
+  <!-- MODE 2 (2-Step Table Service: Print Guest Bill First -> Settle Payment Later) -->
+  <div id="posTwoStepCheckoutBox" class="hidden space-y-1 pt-0.5">
+    <div class="grid grid-cols-2 gap-1.5">
+      <button type="button" onclick="printGuestBillForTable(false)" id="btnGuestBillPrint" disabled class="bg-blue-600 hover:bg-blue-700 disabled:bg-gray-200 disabled:text-gray-400 text-white font-black py-2 rounded-xl text-xs shadow-sm transition flex justify-center items-center gap-1 cursor-pointer active:scale-95">
+        <i class="fa-solid fa-file-invoice"></i> Print Guest Bill
       </button>
-      <button type="button" onclick="processOrder(true)" id="btnWhatsAppCheckout" disabled class="bg-green-600 hover:bg-green-700 disabled:bg-gray-200 disabled:text-gray-400 text-white font-black py-2.5 rounded-xl text-xs shadow-md transition flex justify-center items-center gap-1.5 cursor-pointer active:scale-95">
-        <i class="fa-brands fa-whatsapp text-sm"></i> WhatsApp
+      <button type="button" onclick="printGuestBillForTable(true)" id="btnGuestBillWhatsApp" disabled class="bg-teal-600 hover:bg-teal-700 disabled:bg-gray-200 disabled:text-gray-400 text-white font-black py-2 rounded-xl text-xs shadow-sm transition flex justify-center items-center gap-1 cursor-pointer active:scale-95">
+        <i class="fa-brands fa-whatsapp text-sm"></i> WhatsApp Bill
       </button>
     </div>
+    <div class="flex items-center justify-between px-1 text-[10px] font-bold text-gray-600">
+      <label class="flex items-center gap-1.5 cursor-pointer">
+        <input type="checkbox" id="settlePrintFinalReceiptCb" onchange="localStorage.setItem('pos_settle_print_final', this.checked ? '1' : '0')" checked class="w-3.5 h-3.5 text-emerald-600 rounded">
+        <span>Settle වූ පසු Paid Receipt Print කරන්න</span>
+      </label>
+    </div>
+    <button type="button" onclick="settleTwoStepBill()" id="btnSettleTwoStep" disabled class="w-full bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-200 disabled:text-gray-400 text-white font-black py-2.5 rounded-xl text-xs shadow-md transition flex justify-center items-center gap-1.5 cursor-pointer active:scale-95">
+      <i class="fa-solid fa-circle-check"></i> Settle Payment (ගෙවීම අවසන් කරන්න)
+    </button>
+  </div>
+</div>
   </div>
 </div>
 </div>
@@ -891,15 +938,18 @@ visibility: visible;
             </div>
           </div>
 
-          <!-- SUB-NAVIGATION: STOCK VS STORE ISSUE HISTORY -->
-          <div class="flex bg-gray-200 p-1 rounded-2xl text-xs font-bold w-fit">
-            <button onclick="switchInventorySubTab('stock')" id="invSubTab-stock" class="px-4 py-2 rounded-xl bg-indigo-600 text-white shadow-sm font-bold cursor-pointer transition">
-              📦 Raw Materials Stock
-            </button>
-            <button onclick="switchInventorySubTab('issues')" id="invSubTab-issues" class="px-4 py-2 rounded-xl text-gray-600 hover:text-gray-900 font-bold cursor-pointer transition">
-              📋 Store Issue History & Notes (අංශ නිකුත් කිරීම්)
-            </button>
-          </div>
+          <!-- SUB-NAVIGATION: STOCK VS STORE ISSUE VS WASTAGE HISTORY -->
+<div class="flex bg-gray-200 p-1 rounded-2xl text-xs font-bold w-fit flex-wrap gap-1">
+  <button onclick="switchInventorySubTab('stock')" id="invSubTab-stock" class="px-4 py-2 rounded-xl bg-indigo-600 text-white shadow-sm font-bold cursor-pointer transition">
+    📦 Raw Materials Stock
+  </button>
+  <button onclick="switchInventorySubTab('issues')" id="invSubTab-issues" class="px-4 py-2 rounded-xl text-gray-600 hover:text-gray-900 font-bold cursor-pointer transition">
+    📋 Store Issue History & Notes
+  </button>
+  <button onclick="switchInventorySubTab('wastage')" id="invSubTab-wastage" class="px-4 py-2 rounded-xl text-gray-600 hover:text-gray-900 font-bold cursor-pointer transition">
+    🗑️ Spoilage & Wastage History (නාස්ති වූ වාර්තා)
+  </button>
+</div>
 
           <!-- SECTION 1: STOCK VIEW -->
 <div id="invSection-stock" class="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden space-y-0">
@@ -1006,8 +1056,71 @@ visibility: visible;
                       <th class="p-3.5 text-right">Action</th>
                     </tr>
                   </thead>
-                  <tbody id="storeIssueHistoryTableBody" class="divide-y divide-gray-100 font-medium text-gray-700 whitespace-nowrap">
+      <tbody id="storeIssueHistoryTableBody" class="divide-y divide-gray-100 font-medium text-gray-700 whitespace-nowrap">
                     <tr><td colspan="7" class="text-center py-10 text-gray-400">නිකුත් කිරීමේ සටහන් (Store Issues) නොමැත...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- SECTION 3: WASTAGE & SPOILAGE AUDIT HISTORY -->
+          <div id="invSection-wastage" class="hidden space-y-4">
+            <div class="bg-white p-4 rounded-2xl border border-gray-200 shadow-sm space-y-3 text-xs font-bold">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-2.5">
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-gray-400 font-semibold">From:</span>
+                    <input type="date" id="wastageFilterFromDate" class="p-2 border rounded-xl outline-none bg-gray-50 text-xs font-bold">
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-gray-400 font-semibold">To:</span>
+                    <input type="date" id="wastageFilterToDate" class="p-2 border rounded-xl outline-none bg-gray-50 text-xs font-bold">
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-gray-400 font-semibold">Reason:</span>
+                    <select id="wastageFilterReason" class="p-2 border rounded-xl outline-none bg-gray-50 font-bold text-xs">
+                      <option value="ALL">All Reasons (සියලුම හේතු)</option>
+                      <option value="Expired">කල් ඉකුත් විය (Expired)</option>
+                      <option value="Damaged/Spoiled">නරක් විය (Damaged/Spoiled)</option>
+                      <option value="Cooking Waste/Burned">පිච්චුණි (Burned/Cooking Waste)</option>
+                      <option value="Spill/Drop">හැලුණි (Spill/Drop)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <button type="button" onclick="renderWastageHistoryTable()" class="bg-red-600 hover:bg-red-700 text-white px-4 py-2.5 rounded-xl shadow-sm transition flex items-center gap-1.5 cursor-pointer">
+                  <i class="fa-solid fa-filter text-xs"></i> Filter Wastage
+                </button>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div class="bg-white p-3.5 rounded-2xl border border-red-200 shadow-sm">
+                <span class="text-[10px] font-bold text-gray-400 uppercase">Total Wastage Incidents</span>
+                <span id="wastageHistoryCountBadge" class="text-lg font-black text-gray-800 mt-1 block">0 Logs</span>
+              </div>
+              <div class="bg-white p-3.5 rounded-2xl border border-red-200 shadow-sm">
+                <span class="text-[10px] font-bold text-gray-400 uppercase">Total Estimated Spoilage Loss</span>
+                <span id="wastageHistoryTotalLossVal" class="text-lg font-black text-red-600 mt-1 block">Rs. 0.00</span>
+              </div>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+              <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                  <thead class="bg-gray-50 text-gray-500 font-bold border-b border-gray-100 whitespace-nowrap">
+                    <tr>
+                      <th class="p-3.5">Date</th>
+                      <th class="p-3.5">Reported By</th>
+                      <th class="p-3.5">Wasted Items Summary</th>
+                      <th class="p-3.5 font-bold text-right">Total Loss Amount</th>
+                      <th class="p-3.5">Note</th>
+                      <th class="p-3.5 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="wastageHistoryTableBody" class="divide-y divide-gray-100 font-medium text-gray-700 whitespace-nowrap">
+                    <tr><td colspan="6" class="text-center py-10 text-gray-400">නාස්ති වූ වාර්තා (Wastage Logs) නොමැත...</td></tr>
                   </tbody>
                 </table>
               </div>
@@ -2540,14 +2653,34 @@ visibility: visible;
 
 </div>
               
-              <div class="flex justify-between items-center pt-2">
-                <span class="text-[10px] text-gray-400 font-medium">Windows වල ඇති Printers නම් ලැයිස්තුවෙන් පහසුවෙන් තෝරාගන්න.</span>
-                <button type="submit" id="savePrintersBtn" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-6 py-2.5 rounded-xl shadow-md transition flex items-center gap-1.5 cursor-pointer">
-                  <i class="fa-solid fa-floppy-disk"></i> Save Printer Routing
-                </button>
-              </div>
-            </form>
-          </div>
+      <div class="flex justify-between items-center pt-2">
+  <span class="text-[10px] text-gray-400 font-medium">Windows වල ඇති Printers නම් ලැයිස්තුවෙන් පහසුවෙන් තෝරාගන්න.</span>
+  <button type="submit" id="savePrintersBtn" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-6 py-2.5 rounded-xl shadow-md transition flex items-center gap-1.5 cursor-pointer">
+    <i class="fa-solid fa-floppy-disk"></i> Save Printer Routing
+  </button>
+</div>
+</form>
+
+<!-- 📡 OFFLINE WI-FI LAN PRINT SERVER (MAIN PC IP & TABLET CONNECTION) -->
+<div class="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-2 text-xs">
+  <div class="flex flex-wrap justify-between items-center gap-2">
+    <div>
+      <span class="font-black text-slate-800 block"><i class="fa-solid fa-network-wired text-blue-600 mr-1"></i> Local Wi-Fi LAN Server (Main PC)</span>
+      <span class="text-[10px] text-gray-500">Main PC එකේ LAN Server URL එක: <b id="lanServerIpDisplay" class="font-mono text-blue-700 select-all">PC App Only</b></span>
+    </div>
+    <div class="flex items-center gap-1.5">
+      <input type="text" id="tabletLanServerUrl" placeholder="http://192.168.1.10:8085" oninput="localStorage.setItem('tablet_lan_server_url', this.value.trim())" class="p-2 border border-slate-300 rounded-xl bg-white font-mono text-xs w-48 outline-none">
+    </div>
+  </div>
+  <p class="text-[10px] text-gray-400 font-normal">Internet නැති වෙලාවටත් එකම Wi-Fi Router එක හරහා Order යැවීමට, Tablet එකේ Settings වල ඉහත කොටුවට Main PC එකේ URL එක (උදා: http://192.168.1.10:8085) ඇතුළත් කරන්න.</p>
+</div>
+<script>
+  setTimeout(() => {
+    const lanInput = document.getElementById("tabletLanServerUrl");
+    if (lanInput) lanInput.value = localStorage.getItem("tablet_lan_server_url") || "";
+  }, 500);
+</script>
+</div>
 
           <!-- CARD 3: TAXES, CHARGES, SHIFTS, LOYALTY & INVENTORY MODE -->
           <div class="bg-white p-5 sm:p-6 rounded-2xl border border-gray-200 shadow-sm space-y-4">
@@ -2698,6 +2831,37 @@ visibility: visible;
   <span class="text-[9px] bg-indigo-100 text-indigo-800 font-extrabold px-2 py-0.5 rounded uppercase">Optional</span>
 </div>
 
+<!-- 🧾 Billing Settlement Workflow Mode Setting -->
+<div class="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/50 space-y-2">
+  <div class="flex items-center gap-2.5">
+    <div class="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-bold text-sm">
+      <i class="fa-solid fa-file-invoice-dollar"></i>
+    </div>
+    <div>
+      <label class="font-black text-xs text-emerald-950 uppercase">බිල්පත් අවසන් කිරීමේ ක්‍රමය (BILLING SETTLEMENT MODE)</label>
+      <p class="text-[10px] text-gray-500 font-medium">Guest ට බිල ලබා දී මුදල්/කාඩ් ආ පසු Settle කරනවාද, නැතහොත් කෙලින්ම Settle කරනවාද යන්න තෝරන්න.</p>
+    </div>
+  </div>
+  
+  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-xs">
+    <label class="flex items-start gap-2.5 p-2.5 rounded-xl border border-emerald-200 bg-white cursor-pointer hover:bg-emerald-50/50">
+      <input type="radio" name="setBillSettleMode" id="billModeDirect" value="direct" checked class="w-4 h-4 text-emerald-600 mt-0.5">
+      <div>
+        <span class="font-bold text-gray-800 block">1. Direct 1-Step Settlement (සාමාන්‍ය ක්‍රමය)</span>
+        <span class="text-[10px] text-gray-400 block">Print Bill එබූ සැණින් බිල Settle වී Cart හා Table හිස් වේ.</span>
+      </div>
+    </label>
+    
+    <label class="flex items-start gap-2.5 p-2.5 rounded-xl border border-emerald-200 bg-white cursor-pointer hover:bg-emerald-50/50">
+      <input type="radio" name="setBillSettleMode" id="billModeTwoStep" value="two_step" class="w-4 h-4 text-emerald-600 mt-0.5">
+      <div>
+        <span class="font-bold text-gray-800 block">2. Two-Step Guest Bill -> Settle Payment</span>
+        <span class="text-[10px] text-gray-400 block">Print Guest Bill එබූ පසු Cart එක Lock වී පවතී; Cash/Card ආ පසු Settle Payment එබූ විට පමණක් Settle වේ.</span>
+      </div>
+    </label>
+  </div>
+</div>
+
 <div class="pt-3 flex justify-end">
                 <button type="submit" id="saveTaxSettingsBtn" class="bg-blue-600 hover:bg-blue-700 text-white font-black px-6 py-2.5 rounded-xl text-xs shadow-md transition flex items-center gap-1.5 cursor-pointer">
                   <i class="fa-solid fa-floppy-disk"></i> Save Taxes & Settings
@@ -2838,15 +3002,21 @@ visibility: visible;
   <div class="bg-white rounded-2xl sm:rounded-3xl w-full max-w-4xl max-h-[92vh] shadow-2xl border border-gray-200 p-3 sm:p-4 flex flex-col justify-between overflow-hidden">
     
     <!-- Fixed Header (Always visible at top) -->
-    <div class="flex justify-between items-center border-b border-gray-200 pb-2 shrink-0">
-      <div>
-        <h3 class="font-black text-gray-800 text-xs sm:text-sm flex items-center gap-1.5">
-          <i class="fa-solid fa-vault text-green-600"></i> Day-End Cash & Card Audit (Z-Report)
-        </h3>
-        <p class="text-[9.5px] text-gray-400 font-bold">Cashier විකුණුම් කවුන්ටරය, Card Machine Batch සහ Service Charge විගණනය</p>
-      </div>
-      <button type="button" onclick="closeDayEndModal()" class="text-gray-400 hover:text-gray-700 p-1 text-sm cursor-pointer"><i class="fa-solid fa-xmark"></i></button>
-    </div>
+<div class="flex justify-between items-center border-b border-gray-200 pb-2 shrink-0">
+  <div>
+    <h3 class="font-black text-gray-800 text-xs sm:text-sm flex items-center gap-1.5">
+      <i class="fa-solid fa-vault text-green-600"></i> Day-End Cash & Card Audit (Z-Report)
+    </h3>
+    <p class="text-[9.5px] text-gray-400 font-bold">Cashier විකුණුම් කවුන්ටරය, Card Machine Batch සහ Service Charge විගණනය</p>
+  </div>
+  <button type="button" onclick="closeDayEndModal()" class="text-gray-400 hover:text-gray-700 p-1 text-sm cursor-pointer"><i class="fa-solid fa-xmark"></i></button>
+</div>
+
+<!-- ⚠️ Unsettled Guest Bills Alert Banner -->
+<div id="dayEndUnsettledGuestBanner" class="hidden mt-1.5 p-2 rounded-xl bg-amber-100 border border-amber-400 text-amber-950 text-[11px] font-black flex items-center gap-2 shrink-0">
+  <i class="fa-solid fa-triangle-exclamation text-amber-700"></i>
+  <span id="dayEndUnsettledGuestText">තවම Payment Settle නොකළ Guest Bills ඇත!</span>
+</div>
     
     <!-- Scrollable 2-Column Body (Optimized for 1024x768 & 1366x768 Touch Monitors) -->
     <div class="flex-1 overflow-y-auto py-1.5 my-1 pr-1 grid grid-cols-1 md:grid-cols-12 gap-2.5 min-h-0 text-xs">
@@ -3278,7 +3448,7 @@ visibility: visible;
   </div>
   
 </div>
-  <!-- THERMAL PRINTABLE PAYSLIP (XPRINTER & SINGLE-CUT CONTINUOUS PRINTING COMPLIANT) -->
+  <!-- THERMAL PRINTABLE PAYSLIP (COMPLETE SRI LANKAN EPF/ETF & DEDUCTIONS) -->
   <div id="payslipThermalModal" style="display: none;" class="font-mono text-black">
     <div class="text-center space-y-0.5 mb-2">
       <h2 id="payslipThermalHotel" class="text-sm font-black uppercase tracking-wide">HOTEL NAME</h2>
@@ -3291,6 +3461,7 @@ visibility: visible;
       <div class="flex justify-between font-bold"><span>Emp ID:</span><span id="ptEmpId">EMP-01</span></div>
       <div class="flex justify-between font-bold"><span>Name:</span><span id="ptEmpName">Staff Name</span></div>
       <div class="flex justify-between"><span>Designation / Role:</span><span id="ptEmpRole">Waiter</span></div>
+      <div id="ptEpfNoRow" class="hidden flex justify-between"><span>EPF No:</span><span id="ptEpfNo">-</span></div>
       <div class="flex justify-between"><span>Days Worked:</span><span id="ptDaysWorked">0 Days</span></div>
     </div>
     <p class="border-b border-black border-dashed my-1"></p>
@@ -3298,15 +3469,25 @@ visibility: visible;
     <div class="space-y-0.5 text-[10px]">
       <div class="flex justify-between"><span>Basic Salary:</span><span id="ptBasic">Rs. 0.00</span></div>
       <div class="flex justify-between"><span>OT (<span id="ptOtHrs">0</span>h @ <span id="ptOtRate">0</span>):</span><span id="ptOtPay">+Rs. 0.00</span></div>
+      <div id="ptAllowanceRow" class="hidden flex justify-between"><span>Allowances:</span><span id="ptAllowances">+Rs. 0.00</span></div>
       <p class="border-b border-black border-dotted my-0.5"></p>
       <div class="flex justify-between font-bold"><span>Gross Earnings:</span><span id="ptGross">Rs. 0.00</span></div>
+      <div id="ptEpfRow" class="hidden flex justify-between"><span>EPF Employee (8%):</span><span id="ptEpfEmp">-Rs. 0.00</span></div>
       <div class="flex justify-between font-bold"><span>Advances Deducted:</span><span id="ptAdvances">-Rs. 0.00</span></div>
+      <div id="ptOtherDeductRow" class="hidden flex justify-between"><span>Other Deductions:</span><span id="ptOtherDeduct">-Rs. 0.00</span></div>
     </div>
     <p class="border-b border-black border-dashed my-1"></p>
 
     <div class="flex justify-between font-black text-xs py-0.5">
       <span>NET PAYABLE SALARY:</span>
       <span id="ptNet">Rs. 0.00</span>
+    </div>
+
+    <div id="ptEmployerContribBox" class="hidden space-y-0.5 text-[9px] pt-1">
+      <p class="border-b border-black border-dashed my-1"></p>
+      <p class="font-bold">Employer Contributions:</p>
+      <div class="flex justify-between"><span>EPF (12%):</span><span id="ptEmployerEpf">Rs. 0.00</span></div>
+      <div class="flex justify-between"><span>ETF (3%):</span><span id="ptEmployerEtf">Rs. 0.00</span></div>
     </div>
     <p class="border-b border-black border-dashed my-1"></p>
 
@@ -3315,7 +3496,7 @@ visibility: visible;
       <div class="w-32"><p class="border-t border-black pt-1">Employee Signature</p></div>
     </div>
 
-    <div class="text-center text-[8px] pt-3 text-gray-600">
+    <div class="text-center text-[8px] pt-3">
       <p>*** OFFICIAL SALARY RECORD ***</p>
       <p>Software by systems.lk | Tel: 0760672029</p>
     </div>
@@ -4262,19 +4443,25 @@ visibility: visible;
           <select id="mergeTargetTableSelect" required class="w-full p-2.5 border rounded-xl bg-gray-50 outline-none font-bold"></select>
         </div>
         
-        <div class="p-3 bg-blue-50 border border-blue-200 rounded-xl text-[10px] text-blue-800 font-medium">
-          <i class="fa-solid fa-circle-info mr-1"></i> Source Table එකේ සියලුම කෑම ඇණවුම් Target Table එකේ බිලට එකතු වී Source Table එක නිදහස් වේ.
-        </div>
-        
-        <div class="flex justify-end gap-2 pt-2 border-t border-gray-100">
-          <button type="button" onclick="closeMergeTableModal()" class="px-4 py-2 rounded-xl border text-xs font-bold text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
-          <button type="submit" class="bg-blue-600 hover:bg-blue-700 text-white font-bold px-5 py-2 rounded-xl text-xs shadow-md transition flex items-center gap-1.5 cursor-pointer">
-            <i class="fa-solid fa-object-group"></i> Merge Tables Now
-          </button>
-        </div>
-      </form>
-    </div>
-  </div>
+       <div class="p-3 bg-blue-50 border border-blue-200 rounded-xl text-[10px] text-blue-800 font-medium">
+  <i class="fa-solid fa-circle-info mr-1"></i> <b>Merge:</b> මේස දෙකම එක බිලකට සම්බන්ධ වේ. <b>Move Table:</b> හිස් මේසයකට order එක මාරු කර පැරණි මේසය Available කරයි.
+</div>
+
+<!-- 🔗 Active Merged Tables List (1-Click Unmerge) -->
+<div id="mergedTablesActiveList" class="hidden space-y-1.5 pt-2 border-t border-gray-100"></div>
+
+<div class="flex flex-wrap justify-end gap-2 pt-2 border-t border-gray-100">
+  <button type="button" onclick="closeMergeTableModal()" class="px-3.5 py-2 rounded-xl border text-xs font-bold text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
+  <button type="button" onclick="handleMoveTableOnly()" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-4 py-2 rounded-xl text-xs shadow-md transition flex items-center gap-1.5 cursor-pointer">
+    <i class="fa-solid fa-arrows-left-right"></i> Move Table
+  </button>
+  <button type="submit" class="bg-blue-600 hover:bg-blue-700 text-white font-bold px-4 py-2 rounded-xl text-xs shadow-md transition flex items-center gap-1.5 cursor-pointer">
+    <i class="fa-solid fa-object-group"></i> Merge Tables Now
+  </button>
+</div>
+</form>
+</div>
+</div>
 
   <!-- MODAL: SPLIT BILL -->
   <div id="splitBillModal" class="hidden fixed inset-0 bg-black bg-opacity-70 z-50 flex items-center justify-center p-3">
@@ -4641,16 +4828,23 @@ visibility: visible;
 </div>
 
 <script>
-  // 🚪 Safe System Exit Function
-  window.closeApplication = function() {
-    if (window.electronAPI && window.electronAPI.closeApp) {
-      window.electronAPI.closeApp();
-    } else {
-      if (confirm("ඔබට මෙම කවුන්ටර මෘදුකාංගයෙන් ඉවත් වීමට අවශ්‍යද?")) {
-        window.close();
-      }
+  // 🗕 Minimize Function
+window.minimizeApplication = function() {
+  if (window.electronAPI && window.electronAPI.minimizeApp) {
+    window.electronAPI.minimizeApp();
+  }
+};
+
+// 🚪 Safe System Exit Function
+window.closeApplication = function() {
+  if (window.electronAPI && window.electronAPI.closeApp) {
+    window.electronAPI.closeApp();
+  } else {
+    if (confirm("ඔබට මෙම කවුන්ටර මෘදුකාංගයෙන් ඉවත් වීමට අවශ්‍යද?")) {
+      window.close();
     }
-  };
+  }
+};
   
   // 🔢 Built-in PIN Keypad Helpers (Offline Login, Terminal Unlock & Manager Void)
   window.pinPadPress = function(inputId, digit) {
@@ -4675,8 +4869,10 @@ visibility: visible;
   let touchKbSymbols = false;
   
   window.openTouchKeyboard = function(inputId, title = "Touch Keyboard", mode = "text") {
-    activeTouchKbTargetId = inputId;
     const target = document.getElementById(inputId);
+    if (target && target.disabled) return;
+    if (inputId === "posCustomerSearchInput" && window.isCurrentBillLocked && window.isCurrentBillLocked()) return;
+    activeTouchKbTargetId = inputId;
     const disp = document.getElementById("touchQwertyDisplay");
     const titleEl = document.getElementById("touchQwertyTitle");
     const eyeBtn = document.getElementById("touchQwertyEyeBtn");
