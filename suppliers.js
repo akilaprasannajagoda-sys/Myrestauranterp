@@ -11,12 +11,14 @@ import { showLiveToast, downloadCSVFile, generateReportPDF, getLocalDateString }
 let dbRef = null;
 let pushFn = null;
 let updateFn = null;
+let transactionFn = null;
 let grnSearchDebounceTimer = null;
 
-export function initSuppliersContext(dbRefInstance, pushMethod, updateMethod) {
+export function initSuppliersContext(dbRefInstance, pushMethod, updateMethod, runTransactionMethod = null) {
   dbRef = dbRefInstance;
   pushFn = pushMethod;
   updateFn = updateMethod;
+  transactionFn = runTransactionMethod;
 }
 
 // 🔒 COLLISION-PROOF UNIQUE GRN NUMBER GENERATOR
@@ -246,10 +248,12 @@ export function renderSupplierLedgerTable(supId) {
     if (g.supplierId === supId) {
       const gDateStr = g.date || (g.createdAt ? g.createdAt.split("T")[0] : "");
       const gTime = new Date(g.createdAt || g.date || 0).getTime();
-      allTransactions.push({
-        date: gDateStr,
-        type: `📥 GRN Purchase (${(g.paymentMethod || 'cash').toUpperCase()})`,
-        ref: `${g.grnNumber} (Inv: ${g.invoiceNo || 'N/A'})`,
+      const pd = g.paymentDetails || {};
+const extraPayRef = pd.chequeNo ? ` | Chq #${pd.chequeNo}` : (pd.transferRef ? ` | Ref: ${pd.transferRef}` : (pd.cardLast4 ? ` | Card ****${pd.cardLast4}` : ""));
+allTransactions.push({
+      date: gDateStr,
+      type: `📥 GRN Purchase (${(g.paymentMethod || 'cash').toUpperCase()})`,
+      ref: `${g.grnNumber} (Inv: ${g.invoiceNo || 'N/A'})${extraPayRef}`,
         debit: g.paymentMethod !== 'credit' ? parseFloat(g.netTotal || 0) : 0,
         credit: parseFloat(g.netTotal || 0),
         rawTime: gTime
@@ -600,71 +604,98 @@ export async function handleGrnSubmit(e) {
   }
 
   const { subtotal, discount, netTotal } = calculateGrnTotals();
-  const paymentMethod = document.getElementById("grnPaymentMethod")?.value || "cash";
+const paymentMethod = document.getElementById("grnPaymentMethod")?.value || "cash";
 
-  const grnRecord = {
-    grnNumber: generateCollisionProofGRNNumber(),
-    supplierId: supId,
-    supplierName: erpState.suppliers[supId]?.name || "Supplier",
-    invoiceNo: invoiceNo,
-    date: date,
-    items: items,
-    subtotal: subtotal,
-    discount: discount,
-    netTotal: netTotal,
-    paymentMethod: paymentMethod,
-    createdAt: new Date().toISOString()
-  };
+const paymentDetails = {};
+if (paymentMethod === "cheque") {
+  paymentDetails.chequeNo = document.getElementById("grnChequeNo")?.value.trim() || "";
+  paymentDetails.chequeDate = document.getElementById("grnChequeDate")?.value || "";
+  paymentDetails.chequeBank = document.getElementById("grnChequeBank")?.value.trim() || "";
+} else if (paymentMethod === "card") {
+  paymentDetails.cardType = document.getElementById("grnCardType")?.value || "Visa";
+  paymentDetails.cardLast4 = document.getElementById("grnCardLast4")?.value.trim() || "";
+} else if (paymentMethod === "transfer") {
+  paymentDetails.transferRef = document.getElementById("grnTransferRef")?.value.trim() || "";
+}
 
-  try {
-    if (dbRef && currentTenant && pushFn && updateFn) {
-      const gRef = await pushFn(dbRef(`tenants/${currentTenant}/grns`), grnRecord);
-      if (!erpState.grns) erpState.grns = {};
-      erpState.grns[gRef.key] = grnRecord;
+const grnRecord = {
+  grnNumber: generateCollisionProofGRNNumber(),
+  supplierId: supId,
+  supplierName: erpState.suppliers[supId]?.name || "Supplier",
+  invoiceNo: invoiceNo,
+  date: date,
+  items: items,
+  subtotal: subtotal,
+  discount: discount,
+  netTotal: netTotal,
+  paymentMethod: paymentMethod,
+  paymentDetails: paymentDetails,
+  createdAt: new Date().toISOString()
+};
 
-      for (const it of items) {
+try {
+  if (dbRef && currentTenant && pushFn && updateFn) {
+    const gRef = await pushFn(dbRef(`tenants/${currentTenant}/grns`), grnRecord);
+    if (!erpState.grns) erpState.grns = {};
+    erpState.grns[gRef.key] = grnRecord;
+    
+    for (const it of items) {
+      if (transactionFn) {
+        await transactionFn(dbRef(`tenants/${currentTenant}/rawItems/${it.rawId}/stock`), (curr) => {
+          const prev = (curr === null || isNaN(curr)) ? 0 : parseFloat(curr);
+          return parseFloat((prev + it.qty).toFixed(3));
+        });
+        await updateFn(dbRef(`tenants/${currentTenant}/rawItems/${it.rawId}`), {
+          cost: it.cost
+        });
+      } else {
         const currentStock = parseFloat(erpState.rawItems[it.rawId]?.stock || 0);
         await updateFn(dbRef(`tenants/${currentTenant}/rawItems/${it.rawId}`), {
           stock: parseFloat((currentStock + it.qty).toFixed(3)),
           cost: it.cost
         });
-        if (erpState.rawItems[it.rawId]) {
-          erpState.rawItems[it.rawId].stock = parseFloat((currentStock + it.qty).toFixed(3));
-          erpState.rawItems[it.rawId].cost = it.cost;
-        }
+      }
+      if (erpState.rawItems[it.rawId]) {
+        erpState.rawItems[it.rawId].stock = parseFloat(((parseFloat(erpState.rawItems[it.rawId].stock || 0)) + it.qty).toFixed(3));
+        erpState.rawItems[it.rawId].cost = it.cost;
       }
     }
-
-    showLiveToast("📥 GRN Saved", `GRN ${grnRecord.grnNumber} සාර්ථකව සේව් විය. Stock යාවත්කාලීන විය.`, "success", "fa-truck-ramp-box");
-    document.getElementById("grnEntryForm")?.reset();
-    const container = document.getElementById("grnItemsContainer");
-    if (container) container.innerHTML = "";
-    switchGrnTab("history");
-  } catch (err) {
-    showLiveToast("⚠️ දෝෂයකි", "GRN සේව් කිරීමේදී දෝෂයක්: " + err.message, "warning", "fa-triangle-exclamation");
   }
+  
+  showLiveToast("📥 GRN Saved", `GRN ${grnRecord.grnNumber} සාර්ථකව සේව් විය. Stock යාවත්කාලීන විය.`, "success", "fa-truck-ramp-box");
+  document.getElementById("grnEntryForm")?.reset();
+  onGrnPaymentMethodChange();
+  const container = document.getElementById("grnItemsContainer");
+  if (container) container.innerHTML = "";
+  calculateGrnTotals();
+  switchGrnTab("history");
+} catch (err) {
+  showLiveToast("⚠️ දෝෂයකි", "GRN සේව් කිරීමේදී දෝෂයක්: " + err.message, "warning", "fa-triangle-exclamation");
+}
 }
 
 export function renderGRNHistoryTable() {
   const tbody = document.getElementById("grnHistoryTableBody");
   if (!tbody) return;
-
+  
   const fromDate = document.getElementById("grnHistoryFromDate")?.value;
   const toDate = document.getElementById("grnHistoryToDate")?.value;
-
+  
   let list = Object.entries(erpState.grns || {});
   if (fromDate) list = list.filter(([id, g]) => g.date >= fromDate);
   if (toDate) list = list.filter(([id, g]) => g.date <= toDate);
-
+  
   if (list.length === 0) {
     tbody.innerHTML = `<tr><td colspan="7" class="text-center py-10 text-gray-400">GRN සටහන් නොමැත...</td></tr>`;
     return;
   }
-
+  
   tbody.innerHTML = "";
   list.sort((a, b) => new Date(b[1].createdAt || b[1].date).getTime() - new Date(a[1].createdAt || a[1].date).getTime());
-
+  
   list.forEach(([id, grn]) => {
+    const pd = grn.paymentDetails || {};
+    const extraInfo = pd.chequeNo ? ` (#${pd.chequeNo})` : (pd.transferRef ? ` (${pd.transferRef})` : (pd.cardLast4 ? ` (****${pd.cardLast4})` : ""));
     const tr = document.createElement("tr");
     tr.className = "hover:bg-gray-50 border-b border-gray-100";
     tr.innerHTML = `
@@ -672,7 +703,7 @@ export function renderGRNHistoryTable() {
       <td class="p-3.5 font-semibold text-gray-600">${grn.date}</td>
       <td class="p-3.5 font-bold text-gray-800">${grn.supplierName}</td>
       <td class="p-3.5 font-mono text-gray-600">${grn.invoiceNo || '-'}</td>
-      <td class="p-3.5"><span class="uppercase text-[10px] font-bold px-2 py-0.5 rounded-full ${grn.paymentMethod === 'credit' ? 'bg-red-100 text-red-800' : 'bg-green-100 text-green-800'}">${grn.paymentMethod}</span></td>
+      <td class="p-3.5"><span class="uppercase text-[10px] font-bold px-2 py-0.5 rounded-full ${grn.paymentMethod === 'credit' ? 'bg-red-100 text-red-800' : 'bg-green-100 text-green-800'}">${grn.paymentMethod}${extraInfo}</span></td>
       <td class="p-3.5 font-black text-gray-900">Rs. ${parseFloat(grn.netTotal).toFixed(2)}</td>
       <td class="p-3.5 text-right">
         <button onclick="viewGrnDetail('${id}')" class="text-purple-600 hover:text-purple-900 font-bold text-xs cursor-pointer"><i class="fa-solid fa-eye"></i> View</button>
@@ -689,7 +720,7 @@ export function viewGrnDetail(id) {
   const sub = document.getElementById("grnDetailSubtitle");
   if (title) title.innerText = `${grn.grnNumber} (Inv: ${grn.invoiceNo || 'N/A'})`;
   if (sub) sub.innerText = `Supplier: ${grn.supplierName} | Date: ${grn.date}`;
-
+  
   const container = document.getElementById("grnDetailContent");
   if (!container) return;
   let itemsHtml = (grn.items || []).map(i => `
@@ -698,9 +729,22 @@ export function viewGrnDetail(id) {
       <span class="font-bold">Rs. ${parseFloat(i.total).toFixed(2)}</span>
     </div>
   `).join("");
-
+  
+  const pd = grn.paymentDetails || {};
+  let payMetaHtml = `<div class="p-2.5 bg-purple-50 border border-purple-100 rounded-xl text-[11px] font-bold text-purple-900">
+    Payment Method: ${(grn.paymentMethod || 'cash').toUpperCase()}`;
+  if (grn.paymentMethod === "cheque" && (pd.chequeNo || pd.chequeBank)) {
+    payMetaHtml += ` | Cheque #${pd.chequeNo || '-'} (${pd.chequeBank || '-'} / ${pd.chequeDate || '-'})`;
+  } else if (grn.paymentMethod === "card") {
+    payMetaHtml += ` | ${pd.cardType || 'Card'} ${pd.cardLast4 ? '**** ' + pd.cardLast4 : ''}`;
+  } else if (grn.paymentMethod === "transfer" && pd.transferRef) {
+    payMetaHtml += ` | Ref: ${pd.transferRef}`;
+  }
+  payMetaHtml += `</div>`;
+  
   container.innerHTML = `
     <div class="space-y-2">
+      ${payMetaHtml}
       <div class="bg-gray-50 p-3 rounded-xl border space-y-1">
         ${itemsHtml}
       </div>
