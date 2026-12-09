@@ -725,6 +725,24 @@ export function debounce(func, wait = 250) {
   };
 }
 
+// 6.1 SAFE TABLE IDENTIFIER MATCHER ("01"/"Table 01"/"T-01" match, "VIP-1" never collides with "01")
+export function normalizeTableKey(val) {
+  if (val === null || val === undefined) return "";
+  const s = String(val).trim();
+  if (!s) return "";
+  const m = s.match(/^(?:table|tbl|t)?[\s\-_#]*0*(\d+)$/i);
+  if (m) return `num_${parseInt(m[1], 10)}`;
+  return `str_${s.toLowerCase()}`;
+}
+
+export function isSameTable(a, b) {
+  const ka = normalizeTableKey(a);
+  const kb = normalizeTableKey(b);
+  return ka !== "" && ka === kb;
+}
+window.normalizeTableKey = normalizeTableKey;
+window.isSameTable = isSameTable;
+
 // 7. DATE FORMATTING UTILITIES (SRI LANKA LOCAL TIME SAFE)
 export function getLocalDateString(d = new Date()) {
   const dateObj = typeof d === "string" ? new Date(d) : d;
@@ -860,8 +878,9 @@ export async function sendInvoiceViaWhatsApp(invoiceData, hotelName = "Restauran
   }
 
   if (parseFloat(invoiceData.scAmount || 0) > 0) {
-    message += `Tax(10%): Rs. ${parseFloat(invoiceData.scAmount).toFixed(2)}\n`;
-  }
+  const scRate = erpState.settings?.scRate || 10;
+  message += `Tax(${scRate}%): Rs. ${parseFloat(invoiceData.scAmount).toFixed(2)}\n`;
+}
   if (parseFloat(invoiceData.vatAmount || 0) > 0) {
     message += `VAT: Rs. ${parseFloat(invoiceData.vatAmount).toFixed(2)}\n`;
   }
