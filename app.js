@@ -41,7 +41,7 @@ import {
 } from './state.js';
 
 import { 
-  showLiveToast, toggleNotificationPanel, clearAllNotifications, manualPurgeSystemMemory, sendInvoiceViaWhatsApp, triggerAudioAlert, getLocalDateString, verifyPin, generateReportPDF 
+  showLiveToast, toggleNotificationPanel, clearAllNotifications, manualPurgeSystemMemory, sendInvoiceViaWhatsApp, triggerAudioAlert, getLocalDateString, verifyPin, generateReportPDF, isSameTable 
 } from './utils.js';
 
 import * as PettyCash from './pettycash.js';
@@ -72,16 +72,19 @@ const appInstance = initializeApp(firebaseConfig);
 export const authInstance = getAuth(appInstance);
 window.authInstance = authInstance;
 
-// 🛡️ App එක අලුතින් Open වන විට පරණ Auto-Login Session එක ඉවත් කිරීම
-if (!sessionStorage.getItem("erp_manual_login_active")) {
-  signOut(authInstance).catch(() => {});
-}
+// 🧹 Remove any legacy plaintext password stored on disk
+try { localStorage.removeItem("terminal_auth_password"); } catch (e) {}
 
 const dbInstance = getDatabase(appInstance);
 const dbRef = (path) => ref(dbInstance, path);
 
-// 🛡️ MEMORY LEAK UNSUBSCRIBE TRACKER
+// 🛡️ MEMORY LEAK UNSUBSCRIBE TRACKER & STREAM STATE
 let activeFirebaseUnsubscribers = [];
+let activeStreamsTenantId = null;
+let pendingTerminalCreds = null;
+let isBackgroundAuthRunning = false;
+let bgAuthFailedNeedsManualLogin = false;
+let bgAuthCooldownUntil = 0;
 
 export function clearAllFirebaseStreams() {
   activeFirebaseUnsubscribers.forEach(unsub => {
@@ -90,6 +93,7 @@ export function clearAllFirebaseStreams() {
     } catch (e) {}
   });
   activeFirebaseUnsubscribers = [];
+  activeStreamsTenantId = null;
 }
 window.clearAllFirebaseStreams = clearAllFirebaseStreams;
 
@@ -286,7 +290,9 @@ export async function hasPendingLocalDbData() {
       const invs = await window.electronAPI.vaultGetInvoices(currentTenant);
       const settled = await window.electronAPI.vaultGetSettledBills(currentTenant);
       const dirty = await window.electronAPI.vaultGetDirtyBills(currentTenant);
-      if ((invs && invs.length > 0) || (settled && settled.length > 0) || (dirty && dirty.length > 0)) {
+      const petty = window.electronAPI.vaultGetPetty ? await window.electronAPI.vaultGetPetty(currentTenant) : [];
+      const att = window.electronAPI.vaultGetAttendance ? await window.electronAPI.vaultGetAttendance(currentTenant) : [];
+      if ((invs && invs.length > 0) || (settled && settled.length > 0) || (dirty && dirty.length > 0) || (petty && petty.length > 0) || (att && att.length > 0)) {
         return true;
       }
     }
@@ -415,6 +421,12 @@ export function startMainPcHeartbeatLoop() {
         syncAllOfflineQueuesSafely(true);
       }
     } catch (e) {
+      const errMsg = String(e?.code || e?.message || e || "").toLowerCase();
+      if (errMsg.includes("permission_denied") || errMsg.includes("permission denied")) {
+        console.warn("Main PC heartbeat permission warning:", errMsg);
+        updateHeaderCloudStatusBadge();
+        return;
+      }
       isFirebaseConnected = false;
       updateHeaderCloudStatusBadge();
     }
@@ -429,10 +441,39 @@ onValue(ref(dbInstance, '.info/serverTimeOffset'), (snap) => {
   serverTimeOffsetMs = snap.val() || 0;
 });
 
+async function promoteOfflinePinSessionToCloud() {
+  if (!currentTenant || sessionStorage.getItem("erp_offline_pin_session") !== "true") return;
+  if (!navigator.onLine || !isFirebaseConnected) return;
+  
+  if (typeof authInstance.authStateReady === 'function') {
+    await authInstance.authStateReady();
+  }
+  if (!authInstance.currentUser) {
+    await triggerBackgroundTerminalAuth();
+  }
+  if (authInstance.currentUser) {
+    sessionStorage.setItem("erp_manual_login_active", "true");
+    sessionStorage.removeItem("erp_offline_pin_session");
+    
+    const sideUser = document.getElementById("sideUserName");
+    const staffName = localStorage.getItem("current_cashier_name") || "Staff";
+    if (sideUser) sideUser.innerText = `${staffName} (Cloud)`;
+    
+    updateHeaderCloudStatusBadge();
+    if (activeStreamsTenantId !== currentTenant) {
+      initializeRealtimeDataStreams(currentTenant);
+    }
+    startMainPcHeartbeatLoop();
+    await syncAllOfflineQueuesSafely(true);
+    showLiveToast("🌐 Cloud Mode Active", "Internet ලැබුණු බැවින් පද්ධතිය ස්වයංක්‍රීයව Cloud වෙත මාරු විය!", "success", "fa-cloud-arrow-up");
+  }
+}
+
 onValue(ref(dbInstance, '.info/connected'), async (snap) => {
   isFirebaseConnected = !!snap.val();
   updateHeaderCloudStatusBadge();
   if (isFirebaseConnected && currentTenant) {
+    await promoteOfflinePinSessionToCloud();
     await syncAllOfflineQueuesSafely();
     if (isMainCounterPC()) {
       startMainPcHeartbeatLoop();
@@ -483,18 +524,19 @@ function updateDeviceTerminalBadgeUI() {
   }
 }
 
-// 🔒 SECONDARY AUTH ENGINE
+// 🔒 SECONDARY AUTH ENGINE (WRITES VIA AUTHENTICATED OWNER SESSION)
 async function createStaffAuthAccount(email, password, role, staffName, tenantId, permissions = null) {
   const tempAppName = "SecondaryAuthApp_" + Date.now() + "_" + Math.random().toString(36).substring(7);
   const tempApp = initializeApp(firebaseConfig, tempAppName);
   const tempAuth = getAuth(tempApp);
-  const tempDb = getDatabase(tempApp);
   
   try {
     const cred = await createUserWithEmailAndPassword(tempAuth, email, password);
     const subUser = cred.user;
-
-    await set(ref(tempDb, `users/${subUser.uid}`), {
+    
+    await signOut(tempAuth);
+    
+    await set(ref(dbInstance, `users/${subUser.uid}`), {
       email: email,
       tenantId: tenantId,
       ownerName: staffName,
@@ -502,8 +544,7 @@ async function createStaffAuthAccount(email, password, role, staffName, tenantId
       permissions: permissions || null,
       createdAt: new Date().toISOString()
     });
-
-    await signOut(tempAuth);
+    
     return subUser.uid;
   } catch (err) {
     throw new Error(err.message || "Failed to create staff login");
@@ -521,9 +562,9 @@ KDS.initKdsContext(dbRef, update);
 Tables.initTablesContext(dbRef, push, update, remove, set, switchView, POS.renderBillTabsBar, POS.syncActiveBillToFormUI);
 Inventory.initInventoryContext(dbRef, push, update, remove, runTransaction);
 Menu.initMenuContext(dbRef, push, update, remove, POS.renderPOSDishesGrid);
-Suppliers.initSuppliersContext(dbRef, push, update);
+Suppliers.initSuppliersContext(dbRef, push, update, runTransaction);
 Customers.initCustomersContext(dbRef, push, update, remove, runTransaction);
-Payroll.initPayrollContext(dbRef, push, update, remove, createStaffAuthAccount);
+Payroll.initPayrollContext(dbRef, push, update, remove, createStaffAuthAccount, { query, orderByChild, startAt, endAt, limitToLast, equalTo, get });
 Reports.initReportsContext(dbRef, push, update, POS.printThermalReceipt, { query, orderByChild, startAt, endAt, limitToLast, equalTo, get }, runTransaction);
 POS.initPosContext(dbRef, push, update, remove, set, localDB, runTransaction);
 
@@ -573,66 +614,211 @@ window.switchAuthMode = switchAuthMode;
 
 // ⚡ SILENT BACKGROUND RE-AUTHENTICATION (OFFLINE PIN -> AUTO CLOUD AUTH)
 async function triggerBackgroundTerminalAuth() {
-  if (!navigator.onLine || authInstance.currentUser) return;
-  
-  const savedEmail = localStorage.getItem("terminal_auth_email");
-  const savedPass = localStorage.getItem("terminal_auth_password");
-  
-  if (savedEmail && savedPass) {
-    try {
-      await signInWithEmailAndPassword(authInstance, savedEmail, savedPass);
-      updateHeaderCloudStatusBadge();
-    } catch (err) {
-      console.warn("Silent background auth pass:", err.message);
-      updateHeaderCloudStatusBadge();
-    }
+  if (!navigator.onLine || isBackgroundAuthRunning) return false;
+  if (bgAuthFailedNeedsManualLogin || Date.now() < bgAuthCooldownUntil) {
+    updateHeaderCloudStatusBadge();
+    return false;
   }
+  
+  isBackgroundAuthRunning = true;
+  try {
+    // 1. Wait for Firebase IndexedDB session restoration first (Works on Desktop & Mobile without password)
+    if (typeof authInstance.authStateReady === 'function') {
+      await authInstance.authStateReady();
+    }
+    if (authInstance.currentUser) {
+      updateHeaderCloudStatusBadge();
+      return true;
+    }
+    
+    // 2. Fallback: Decrypt OS-protected credentials in Electron
+    if (window.electronAPI && window.electronAPI.getTerminalCreds) {
+      const creds = await window.electronAPI.getTerminalCreds();
+      const targetTenant = currentTenant || localStorage.getItem("pairedHotelTenantId");
+      if (creds && creds.email && creds.password && (!creds.tenantId || !targetTenant || creds.tenantId === targetTenant)) {
+        await signInWithEmailAndPassword(authInstance, creds.email, creds.password);
+        updateHeaderCloudStatusBadge();
+        return true;
+      }
+    }
+  } catch (err) {
+    console.warn("Silent background auth pass:", err.message);
+    if (
+      err.code === "auth/invalid-credential" ||
+      err.code === "auth/wrong-password" ||
+      err.code === "auth/user-not-found" ||
+      err.code === "auth/user-disabled"
+    ) {
+      bgAuthFailedNeedsManualLogin = true;
+      if (window.electronAPI && window.electronAPI.clearTerminalCreds) {
+        window.electronAPI.clearTerminalCreds().catch(() => {});
+      }
+      showLiveToast("🔐 Cloud Re-Login Required", "Cloud Password වෙනස් වී ඇති බැවින් Auto-Sync සඳහා Cloud Login මඟින් නැවත ලොග් වන්න.", "warning", "fa-lock");
+    } else if (err.code === "auth/too-many-requests") {
+      bgAuthCooldownUntil = Date.now() + (15 * 60 * 1000);
+    }
+  } finally {
+    isBackgroundAuthRunning = false;
+    updateHeaderCloudStatusBadge();
+  }
+  return false;
 }
 window.triggerBackgroundTerminalAuth = triggerBackgroundTerminalAuth;
-
 // ⚡ OFFLINE PIN LOGIN HANDLER (PRESERVES HARD DISK SNAPSHOT & AUTO-SYNC SESSION)
 export async function handleOfflinePinSubmit(ev) {
-  if (ev) ev.preventDefault();
-  const pinIn = document.getElementById("offlinePinInput");
-  const pin = pinIn?.value.trim() || "";
-  
-  if (!pin) {
-    renderAuthAlert("කරුණාකර ඔබගේ 4-Digit PIN අංකය ඇතුළත් කරන්න.", true);
-    pinIn?.focus();
-    return;
-  }
-  
-  const pairedTenant = localStorage.getItem("pairedHotelTenantId");
-  const pairedHotelName = localStorage.getItem("pairedHotelName") || "Restaurant ERP";
-  
-  if (!pairedTenant) {
-    renderAuthAlert("මෙම පරිගණකය හෝටලයක් සමඟ Pair කර නොමැත. කරුණාකර පළමුව Internet ඇතිව Cloud Login එකෙන් Owner ලෙස ලොග් වන්න.", true);
-    return;
-  }
-  
-  // Restore full Hard Disk snapshot if PC restarted offline
-  if (window.electronAPI && window.electronAPI.vaultGetSnapshot) {
-    try {
-      const snap = await window.electronAPI.vaultGetSnapshot(pairedTenant);
-      if (snap) {
-        if (snap.profile) setCurrentTenantInfo(snap.profile);
-        if (snap.dishes) erpState.dishes = snap.dishes;
-        if (snap.dishCategories) erpState.dishCategories = snap.dishCategories;
-        if (snap.employees) erpState.employees = snap.employees;
-        if (snap.settings) erpState.settings = snap.settings;
-        if (snap.customers) erpState.customers = snap.customers;
-        if (snap.tables) erpState.tables = snap.tables;
-        if (snap.areas) erpState.areas = snap.areas;
-        if (snap.rawItems) erpState.rawItems = snap.rawItems;
-        if (snap.activeBills) erpState.activeBills = snap.activeBills;
-      }
-      const settledList = await window.electronAPI.vaultGetSettledBills(pairedTenant);
+    if (ev) ev.preventDefault();
+    if (navigator.onLine && isFirebaseConnected) {
+      renderAuthAlert("🌐 Internet සම්බන්ධතාවය ඇති බැවින් කරුණාකර 'Cloud Login' භාවිතා කර ලොග් වන්න.", true);
+      switchAuthMode("online");
+      return;
+    }
+    
+    const pinIn = document.getElementById("offlinePinInput");
+    const pin = pinIn?.value.trim() || "";
+    
+    if (!pin) {
+      renderAuthAlert("කරුණාකර ඔබගේ 4-Digit PIN අංකය ඇතුළත් කරන්න.", true);
+      pinIn?.focus();
+      return;
+    }
+    
+    const pairedTenant = localStorage.getItem("pairedHotelTenantId");
+    const pairedHotelName = localStorage.getItem("pairedHotelName") || "Restaurant ERP";
+    
+    if (!pairedTenant) {
+      renderAuthAlert("මෙම පරිගණකය හෝටලයක් සමඟ Pair කර නොමැත. කරුණාකර පළමුව Internet ඇතිව Cloud Login එකෙන් Owner ලෙස ලොග් වන්න.", true);
+      return;
+    }
+    
+    // Restore full Hard Disk snapshot + Dirty Bills + Settled Locks if PC restarted offline
+    if (window.electronAPI && window.electronAPI.vaultGetSnapshot) {
+      try {
+        const snap = await window.electronAPI.vaultGetSnapshot(pairedTenant);
+        if (snap) {
+          if (snap.profile) setCurrentTenantInfo(snap.profile);
+          if (snap.dishes) erpState.dishes = snap.dishes;
+          if (snap.dishCategories) erpState.dishCategories = snap.dishCategories;
+          if (snap.employees) erpState.employees = snap.employees;
+          if (snap.settings) erpState.settings = snap.settings;
+          if (snap.customers) erpState.customers = snap.customers;
+          if (snap.tables) erpState.tables = snap.tables;
+          if (snap.areas) erpState.areas = snap.areas;
+          if (snap.rawItems) erpState.rawItems = snap.rawItems;
+          if (snap.activeBills) erpState.activeBills = snap.activeBills;
+          if (snap.dayEndReports) erpState.dayEndReports = snap.dayEndReports;
+        }
+
+      if (!erpState.activeBills) erpState.activeBills = {};
+      if (!erpState.tables) erpState.tables = {};
+
+      // 1. Apply Settled Bill Locks & release those tables locally
+      const settledList = window.electronAPI.vaultGetSettledBills
+        ? await window.electronAPI.vaultGetSettledBills(pairedTenant)
+        : [];
       settledList.forEach(s => {
         window._settledOfflineBillKeys.add(s.billKey);
-        if (erpState.activeBills && erpState.activeBills[s.billKey]) {
+        if (erpState.activeBills[s.billKey]) {
           delete erpState.activeBills[s.billKey];
         }
+        (s.releasedTableNos || []).forEach(tblNumStr => {
+          const tDigits = String(tblNumStr || '').replace(/\D/g, '');
+          const tNum = tDigits ? parseInt(tDigits, 10) : null;
+          const matchedTbl = Object.values(erpState.tables).find(t => {
+            const d = String(t.tableNo || '').replace(/\D/g, '');
+            return d && parseInt(d, 10) === tNum;
+          });
+          if (matchedTbl) {
+            matchedTbl.status = "Available";
+            delete matchedTbl.mergedInto;
+            delete matchedTbl.mergedWith;
+          }
+        });
       });
+
+      // 2. Restore Unsynced Offline Open Tables / Guest Bills (Dirty Bills)
+      const dirtyList = window.electronAPI.vaultGetDirtyBills
+        ? await window.electronAPI.vaultGetDirtyBills(pairedTenant)
+        : [];
+      dirtyList.forEach(d => {
+        if (!d || !d.billKey || window._settledOfflineBillKeys.has(d.billKey)) return;
+        if (d.billData) {
+          erpState.activeBills[d.billKey] = d.billData;
+          if (d.tableNo) {
+            const tDigits = String(d.tableNo).replace(/\D/g, '');
+            const tNum = tDigits ? parseInt(tDigits, 10) : null;
+            const matchedTbl = Object.values(erpState.tables).find(t => {
+              const td = String(t.tableNo || '').replace(/\D/g, '');
+              return (td && parseInt(td, 10) === tNum) || String(t.tableNo) === String(d.tableNo);
+            });
+            if (matchedTbl && (d.billData.cart?.length > 0 || d.billData.guestBillPrinted)) {
+              matchedTbl.status = "Occupied";
+            }
+          }
+        }
+      });
+
+      // 3. Replay Pending Offline Invoices' Stock & Loyalty in RAM so offline restart stays 100% accurate
+      const pendingInvs = window.electronAPI.vaultGetInvoices
+        ? await window.electronAPI.vaultGetInvoices(pairedTenant)
+        : [];
+      pendingInvs.forEach(item => {
+        const inv = item.invoiceData || item;
+        if (inv && inv.invoiceNumber) {
+          if (!erpState.invoices) erpState.invoices = {};
+          erpState.invoices[`inv_${inv.invoiceNumber}`] = inv;
+        }
+        if (inv?.status !== "Voided") {
+          const syncedRawIds = Array.isArray(item.syncedRawIds) ? item.syncedRawIds : [];
+          Object.entries(item.stockDeductions || {}).forEach(([rawId, qty]) => {
+            if (!syncedRawIds.includes(rawId) && erpState.rawItems?.[rawId]) {
+              erpState.rawItems[rawId].stock = Math.max(0, parseFloat(((parseFloat(erpState.rawItems[rawId].stock || 0)) - qty).toFixed(3)));
+            }
+          });
+          if (item.customerUpdate && !item.customerSynced && erpState.customers?.[item.customerUpdate.customerId]) {
+            const cu = item.customerUpdate;
+            const c = erpState.customers[cu.customerId];
+            c.loyaltyPoints = Math.max(0, Math.round((parseFloat(c.loyaltyPoints || 0) - (cu.loyaltyRedeemed || 0) + (cu.earnedLoyaltyPoints || 0)) * 100) / 100);
+            c.totalSpend = Math.round((parseFloat(c.totalSpend || 0) + parseFloat(cu.netTotal || 0)) * 100) / 100;
+            c.totalVisits = parseInt(c.totalVisits || 0) + 1;
+          }
+        }
+      });
+
+      // 4. Restore Pending Offline Petty Cash & Attendance into RAM
+      if (window.electronAPI.vaultGetPetty) {
+        const offPetty = await window.electronAPI.vaultGetPetty(pairedTenant);
+        if (offPetty.length > 0) {
+          if (!erpState.pettyCash) erpState.pettyCash = {};
+          offPetty.forEach(p => { if (p.id && p.record) erpState.pettyCash[p.id] = p.record; });
+        }
+      }
+      if (window.electronAPI.vaultGetAttendance) {
+        const offAtt = await window.electronAPI.vaultGetAttendance(pairedTenant);
+        if (offAtt.length > 0) {
+          if (!erpState.attendance) erpState.attendance = {};
+          offAtt.forEach(a => {
+            if (a.action === "update" && a.targetAttKey && erpState.attendance[a.targetAttKey]) {
+              Object.assign(erpState.attendance[a.targetAttKey], a.updateData);
+            } else if (a.id && a.record) {
+              erpState.attendance[a.id] = a.record;
+            }
+          });
+        }
+      }
+
+      // Ensure activeBillId points to a valid restored bill tab
+      const restoredKeys = Object.keys(erpState.activeBills);
+      if (restoredKeys.length === 0) {
+        const initKey = "bill_" + Date.now();
+        erpState.activeBills[initKey] = {
+          name: "Bill #1", orderType: "Dine-in", tableNo: "", waiterName: "",
+          cart: [], selectedPayMethod: "cash", guestBillPrinted: false, pendingInvoiceNumber: "",
+          updatedAt: new Date().toISOString()
+        };
+        setActiveBillId(initKey);
+      } else if (!erpState.activeBills[activeBillId]) {
+        setActiveBillId(restoredKeys[0]);
+      }
     } catch (e) {}
   }
   
@@ -652,14 +838,21 @@ export async function handleOfflinePinSubmit(ev) {
     }
   }
   
-  const isInitialSetupUnlock = employeesList.length === 0 && pin === "1234";
-  
-  if (matchedEmp || isInitialSetupUnlock) {
-    sessionStorage.setItem("erp_manual_login_active", "true");
-    sessionStorage.setItem("erp_offline_pin_session", "true");
-    const role = matchedEmp ? (matchedEmp.systemRole || matchedEmp.role?.toLowerCase() || "cashier") : "owner";
-    const perms = matchedEmp ? matchedEmp.permissions : null;
-    const staffName = matchedEmp ? matchedEmp.name : "Admin";
+  if (employeesList.length === 0) {
+  renderAuthAlert("සේවකයින් තවම ලියාපදිංචි කර නැත. කරුණාකර Cloud Login මඟින් Owner ලෙස ඇතුළු වී Staff PIN සාදන්න.", true);
+  if (pinIn) {
+    pinIn.value = "";
+    pinIn.focus();
+  }
+  return;
+}
+
+if (matchedEmp) {
+  sessionStorage.setItem("erp_manual_login_active", "true");
+  sessionStorage.setItem("erp_offline_pin_session", "true");
+  const role = matchedEmp.systemRole || matchedEmp.role?.toLowerCase() || "cashier";
+  const perms = matchedEmp.permissions || null;
+  const staffName = matchedEmp.name || "Staff";
     
     setCurrentTenant(pairedTenant);
     setCurrentUserRole(role);
@@ -690,14 +883,24 @@ export async function handleOfflinePinSubmit(ev) {
     updateHeaderCloudStatusBadge();
     updatePendingSyncBadgeUI();
     
-    if (navigator.onLine && !authInstance.currentUser) {
-      triggerBackgroundTerminalAuth();
-    } else if (authInstance.currentUser && currentTenant) {
-      await syncAllOfflineQueuesSafely();
-      initializeRealtimeDataStreams(currentTenant);
-      startMainPcHeartbeatLoop();
+    if (typeof authInstance.authStateReady === 'function') {
+      await authInstance.authStateReady();
     }
-    
+
+    if (authInstance.currentUser && currentTenant) {
+      if (navigator.onLine) {
+        await syncAllOfflineQueuesSafely(true);
+      }
+      if (activeStreamsTenantId !== currentTenant) {
+        initializeRealtimeDataStreams(currentTenant);
+      }
+      startMainPcHeartbeatLoop();
+      updatePendingSyncBadgeUI();
+    } else if (navigator.onLine) {
+      // Background login triggers onAuthStateChanged which handles sync & streams once
+      await triggerBackgroundTerminalAuth();
+    }
+
     showLiveToast("⚡ Counter Ready", `${staffName} ලෙස කවුන්ටරය සාර්ථකව විවෘත විය.`, "success", "fa-bolt");
   } else {
     renderAuthAlert("❌ වැරදි PIN අංකයකි! නැවත උත්සාහ කරන්න.", true);
@@ -711,30 +914,35 @@ window.handleOfflinePinSubmit = handleOfflinePinSubmit;
 
 // 🛡️ LOGIN SUBMIT HANDLER
 export async function handleLoginSubmit(ev) {
-    if (ev) ev.preventDefault();
-    const emailVal = document.getElementById("loginEmail")?.value.trim() || "";
-    const passVal = document.getElementById("loginPassword")?.value || "";
-    const submitBtn = document.getElementById("loginBtn");
-    
-    if (!emailVal || !passVal) {
-      renderAuthAlert("කරුණාකර Email සහ Password ඇතුළත් කරන්න.");
-      return;
+  if (ev) ev.preventDefault();
+  const emailVal = document.getElementById("loginEmail")?.value.trim() || "";
+  const passVal = document.getElementById("loginPassword")?.value || "";
+  const submitBtn = document.getElementById("loginBtn");
+
+  if (!emailVal || !passVal) {
+    renderAuthAlert("කරුණාකර Email සහ Password ඇතුළත් කරන්න.");
+    return;
+  }
+
+  try {
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Authenticating...`;
     }
-    
-    try {
-      if (submitBtn) {
-        submitBtn.disabled = true;
-        submitBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Authenticating...`;
-      }
-      sessionStorage.setItem("erp_manual_login_active", "true");
-      sessionStorage.removeItem("erp_offline_pin_session");
-      const userCred = await signInWithEmailAndPassword(authInstance, emailVal, passVal);
-    
+    sessionStorage.setItem("erp_manual_login_active", "true");
+    sessionStorage.removeItem("erp_offline_pin_session");
+    bgAuthFailedNeedsManualLogin = false;
+    bgAuthCooldownUntil = 0;
+    pendingTerminalCreds = { email: emailVal, password: passVal };
+
+    const userCred = await signInWithEmailAndPassword(authInstance, emailVal, passVal);
+
     if (userCred.user) {
       localStorage.setItem("terminal_auth_email", emailVal);
-      localStorage.setItem("terminal_auth_password", passVal);
+      localStorage.removeItem("terminal_auth_password");
     }
   } catch (err) {
+    pendingTerminalCreds = null;
     sessionStorage.removeItem("erp_manual_login_active");
     let errDesc = "Login දෝෂයකි: Email හෝ Password වැරදිය.";
     if (err.code === "auth/invalid-credential" || err.code === "auth/user-not-found" || err.code === "auth/wrong-password") {
@@ -881,12 +1089,14 @@ document.getElementById("taxSettingsForm")?.addEventListener("submit", async (e)
   if (!dbRef || !currentTenant) return;
 
   const inventoryMode = document.querySelector('input[name="setInventoryMode"]:checked')?.value || "recipe";
-  const paperWidth = document.getElementById("setPaperWidth")?.value || "80mm";
+const billSettleMode = document.querySelector('input[name="setBillSettleMode"]:checked')?.value || "direct";
+const paperWidth = document.getElementById("setPaperWidth")?.value || "80mm";
 
-  const settingsData = {
-  inventoryMode: inventoryMode,
-  paperWidth: paperWidth,
-  preBillEnabled: document.getElementById("setPreBillEnabled")?.checked || false,
+const settingsData = {
+    inventoryMode: inventoryMode,
+    billSettleMode: billSettleMode,
+    paperWidth: paperWidth,
+    preBillEnabled: document.getElementById("setPreBillEnabled")?.checked || false,
   scEnabled: document.getElementById("setScEnabled")?.checked || false,
   scRate: parseFloat(document.getElementById("setScRate")?.value || 10),
   vatEnabled: document.getElementById("setVatEnabled")?.checked || false,
@@ -905,7 +1115,8 @@ try {
     localStorage.setItem("cached_erp_settings", JSON.stringify(erpState.settings));
   } catch (e) {}
   POS.recalculateCartTotalsUI();
-  if (window.updatePreBillButtonVisibility) window.updatePreBillButtonVisibility();
+if (window.updatePreBillButtonVisibility) window.updatePreBillButtonVisibility();
+if (POS.updateCheckoutButtonsVisibility) POS.updateCheckoutButtonsVisibility();
     showLiveToast("⚙️ Settings Saved", `Settings සාර්ථකව ස්ථිරව යාවත්කාලීන විය.`, "success", "fa-sliders");
   } catch (err) {
     showLiveToast("⚠️ Settings Error", "Settings සේව් කිරීමේදී දෝෂයක්: " + err.message, "warning", "fa-triangle-exclamation");
@@ -1081,13 +1292,34 @@ window.submitCounterUnlock = async function() {
 };
 
 // ==========================================================================
-// 2. ROLE & ACCESS PERMISSIONS ENFORCEMENT ENGINE (BUG #20 FIXED)
+// 2. ROLE & ACCESS PERMISSIONS ENFORCEMENT ENGINE (STRICT RBAC + BYPASS GUARD)
 // ==========================================================================
+const ROLE_PRESET_PERMISSIONS = {
+  cashier: { pos: true, tables: true, kitchen: true, menu: false, inventory: false, suppliersGrn: false, customers: true, pettyCash: true, dayEnd: true, shiftHandover: true, faceScan: true, employees: false, reports: false, settings: false },
+  cook: { pos: false, tables: false, kitchen: true, menu: false, inventory: false, suppliersGrn: false, customers: false, pettyCash: false, dayEnd: false, shiftHandover: false, faceScan: true, employees: false, reports: false, settings: false },
+  waiter: { pos: true, tables: true, kitchen: false, menu: false, inventory: false, suppliersGrn: false, customers: false, pettyCash: false, dayEnd: false, shiftHandover: false, faceScan: true, employees: false, reports: false, settings: false },
+  manager: { pos: true, tables: true, kitchen: true, menu: true, inventory: true, suppliersGrn: true, customers: true, pettyCash: true, dayEnd: true, shiftHandover: true, faceScan: true, employees: false, reports: true, settings: false }
+};
+
+export function hasModulePermission(modKey) {
+  const feats = erpState.subscription?.features || {};
+  if (feats[modKey] === false) return false;
+  if (currentUserRole === "owner" || currentUserRole === "superAdmin" || currentUserRole === "superadmin") {
+    return true;
+  }
+  if (currentStaffPermissions && typeof currentStaffPermissions === "object") {
+    return currentStaffPermissions[modKey] === true;
+  }
+  const preset = ROLE_PRESET_PERMISSIONS[currentUserRole];
+  if (preset) return preset[modKey] === true;
+  return false;
+}
+window.hasModulePermission = hasModulePermission;
+
 export function applyRoleBasedUI(role = "owner", permissions = null) {
   setCurrentUserRole(role);
-  currentStaffPermissions = permissions;
   const roleBadge = document.getElementById("sideUserRole");
-
+  
   const navMap = {
     pos: document.getElementById("nav-pos"),
     tables: document.getElementById("nav-tables"),
@@ -1104,89 +1336,52 @@ export function applyRoleBasedUI(role = "owner", permissions = null) {
     reports: document.getElementById("nav-reports"),
     settings: document.getElementById("nav-settings")
   };
-
-  Object.values(navMap).forEach(btn => btn?.classList.remove("hidden"));
-
-  const feats = erpState.subscription?.features || {};
-  Object.entries(navMap).forEach(([fKey, el]) => {
-    if (feats[fKey] === false && el) {
-      el.classList.add("hidden");
-    }
-  });
-
+  
   if (role === "owner" || role === "superAdmin" || role === "superadmin") {
+    currentStaffPermissions = null;
+    Object.values(navMap).forEach(btn => btn?.classList.remove("hidden"));
+    const feats = erpState.subscription?.features || {};
+    Object.entries(navMap).forEach(([fKey, el]) => {
+      if (feats[fKey] === false && el) el.classList.add("hidden");
+    });
     if (roleBadge) roleBadge.innerText = "Owner Admin";
     return;
   }
-
+  
+  // Normalize permissions for BOTH custom and preset roles (prevents console/direct bypass)
   if (permissions && typeof permissions === "object" && Object.keys(permissions).length > 0) {
-    let firstAllowedView = null;
-    const modalOnlyKeys = ["shiftHandover", "dayEnd"];
-
-    Object.entries(navMap).forEach(([modKey, btn]) => {
-      if (btn) {
-        if (permissions[modKey] === false) {
-          btn.classList.add("hidden");
-        } else if (permissions[modKey] === true) {
-          btn.classList.remove("hidden");
-          // 🛡️ REPAIRED (BUG #20): Do not pick modal buttons as full-screen views
-          if (!firstAllowedView && !modalOnlyKeys.includes(modKey) && availableViews.includes(modKey)) {
-            firstAllowedView = modKey;
-          }
-        }
-      }
-    });
-
-    if (roleBadge) roleBadge.innerText = (role ? role.toUpperCase() : "STAFF");
-    if (firstAllowedView) {
-      switchView(firstAllowedView);
-    } else {
-      switchView("pos");
-    }
-    return;
-  }
-
-  // Fallback Presets
-  if (role === "cashier") {
-    if (roleBadge) roleBadge.innerText = "Cashier";
-    navMap.menu?.classList.add("hidden");
-    navMap.inventory?.classList.add("hidden");
-    navMap.suppliersGrn?.classList.add("hidden");
-    navMap.employees?.classList.add("hidden");
-    navMap.reports?.classList.add("hidden");
-    navMap.settings?.classList.add("hidden");
-    switchView("pos");
-  } else if (role === "cook") {
-    if (roleBadge) roleBadge.innerText = "Kitchen Cook";
-    navMap.pos?.classList.add("hidden");
-    navMap.tables?.classList.add("hidden");
-    navMap.menu?.classList.add("hidden");
-    navMap.inventory?.classList.add("hidden");
-    navMap.suppliersGrn?.classList.add("hidden");
-    navMap.customers?.classList.add("hidden");
-    navMap.pettyCash?.classList.add("hidden");
-    navMap.dayEnd?.classList.add("hidden");
-    navMap.shiftHandover?.classList.add("hidden");
-    navMap.employees?.classList.add("hidden");
-    navMap.reports?.classList.add("hidden");
-    navMap.settings?.classList.add("hidden");
-    switchView("kitchen");
-  } else if (role === "waiter") {
-    if (roleBadge) roleBadge.innerText = "Waiter";
-    navMap.kitchen?.classList.add("hidden");
-    navMap.menu?.classList.add("hidden");
-    navMap.inventory?.classList.add("hidden");
-    navMap.suppliersGrn?.classList.add("hidden");
-    navMap.customers?.classList.add("hidden");
-    navMap.pettyCash?.classList.add("hidden");
-    navMap.dayEnd?.classList.add("hidden");
-    navMap.shiftHandover?.classList.add("hidden");
-    navMap.employees?.classList.add("hidden");
-    navMap.reports?.classList.add("hidden");
-    navMap.settings?.classList.add("hidden");
-    switchView("tables");
+    currentStaffPermissions = { ...permissions };
   } else {
-    if (roleBadge) roleBadge.innerText = (role || "Staff").toUpperCase();
+    currentStaffPermissions = { ...(ROLE_PRESET_PERMISSIONS[role] || ROLE_PRESET_PERMISSIONS.cashier) };
+  }
+  
+  let firstAllowedView = null;
+  const modalOnlyKeys = ["shiftHandover", "dayEnd"];
+  const feats = erpState.subscription?.features || {};
+  
+  Object.entries(navMap).forEach(([modKey, btn]) => {
+    const isAllowed = currentStaffPermissions[modKey] === true && feats[modKey] !== false;
+    if (btn) {
+      if (isAllowed) {
+        btn.classList.remove("hidden");
+        if (!firstAllowedView && !modalOnlyKeys.includes(modKey) && availableViews.includes(modKey)) {
+          firstAllowedView = modKey;
+        }
+      } else {
+        btn.classList.add("hidden");
+      }
+    }
+  });
+  
+  const roleLabels = { cashier: "Cashier", cook: "Kitchen Cook", waiter: "Waiter", manager: "Manager" };
+  if (roleBadge) roleBadge.innerText = roleLabels[role] || (role ? role.toUpperCase() : "STAFF");
+  
+  if (role === "waiter" && firstAllowedView === "pos" && currentStaffPermissions.tables) {
+    switchView("tables");
+  } else if (firstAllowedView) {
+    switchView(firstAllowedView);
+  } else {
+    switchView("pos");
   }
 }
 
@@ -1198,11 +1393,15 @@ onAuthStateChanged(authInstance, async (activeUser) => {
     loginBtn.innerHTML = `<span>Login වන්න</span> <i class="fa-solid fa-arrow-right"></i>`;
   }
 
-  if (activeUser) {
-    if (!sessionStorage.getItem("erp_manual_login_active")) {
-      await signOut(authInstance);
-      return;
+if (activeUser) {
+  if (!sessionStorage.getItem("erp_manual_login_active") && sessionStorage.getItem("erp_offline_pin_session") !== "true") {
+    if (!navigator.onLine && localStorage.getItem("pairedHotelTenantId")) {
+      switchAuthMode("offline");
+    } else {
+      switchAuthMode("online");
     }
+    return;
+  }
 
     try {
       let snap = await get(ref(dbInstance, `users/${activeUser.uid}`));
@@ -1220,17 +1419,32 @@ onAuthStateChanged(authInstance, async (activeUser) => {
       }
 
       const uData = snap.val();
-      const userRole = uData.role || "owner";
-      let userPermissions = uData.permissions || null;
-      const pairedTenant = localStorage.getItem("pairedHotelTenantId");
+const userRole = uData.role || "owner";
+let userPermissions = uData.permissions || null;
+const pairedTenant = localStorage.getItem("pairedHotelTenantId");
+const isBgOfflinePinAuth = sessionStorage.getItem("erp_offline_pin_session") === "true";
 
-      if (userRole !== "owner") {
+if (uData.revoked === true || userRole === "revoked") {
+  pendingTerminalCreds = null;
+  renderAuthAlert("🚫 ඔබගේ සේවක ගිණුම Owner විසින් අවලංගු (Revoked) කර ඇත.", true);
+  await signOut(authInstance);
+  return;
+}
+
+if (userRole !== "owner") {
         if (!pairedTenant || pairedTenant !== uData.tenantId) {
+          pendingTerminalCreds = null;
           renderAuthAlert(`🚫 Access Denied: කරුණාකර පළමුව Owner Account එකෙන් ලොග් වන්න.`, true);
           await signOut(authInstance);
           updateDeviceTerminalBadgeUI();
           return;
         }
+      }
+
+      if (isBgOfflinePinAuth && pairedTenant && uData.tenantId !== pairedTenant) {
+        await signOut(authInstance);
+        updateHeaderCloudStatusBadge();
+        return;
       }
 
       if (userRole === "owner") {
@@ -1241,54 +1455,74 @@ onAuthStateChanged(authInstance, async (activeUser) => {
         updateDeviceTerminalBadgeUI();
       }
 
-  setCurrentTenant(uData.tenantId);
-const activeStaffName = uData.ownerName || activeUser.email.split('@')[0];
-localStorage.setItem("current_cashier_name", activeStaffName);
-
-if (userRole !== "owner" && !userPermissions) {
-        try {
-          const empSnap = await get(ref(dbInstance, `tenants/${uData.tenantId}/employees`));
-          if (empSnap.exists()) {
-            const allEmps = Object.values(empSnap.val());
-            const matchedEmp = allEmps.find(e => e.authUid === activeUser.uid || e.loginEmail === activeUser.email);
-            if (matchedEmp && matchedEmp.permissions) {
-              userPermissions = matchedEmp.permissions;
-            }
-          }
-        } catch (e) {}
+      // Save terminal encrypted creds ONLY after full tenant/role validation succeeds
+      if (pendingTerminalCreds && pendingTerminalCreds.email === activeUser.email) {
+        if (window.electronAPI && window.electronAPI.saveTerminalCreds) {
+          window.electronAPI.saveTerminalCreds({
+            email: pendingTerminalCreds.email,
+            password: pendingTerminalCreds.password,
+            tenantId: uData.tenantId
+          }).catch(() => {});
+        }
+        pendingTerminalCreds = null;
       }
 
-const isBgOfflinePinAuth = sessionStorage.getItem("erp_offline_pin_session") === "true";
+      setCurrentTenant(uData.tenantId);
 
-if (!isBgOfflinePinAuth) {
-  document.getElementById("authScreen")?.classList.add("hidden");
-  document.getElementById("mainApp")?.classList.remove("hidden");
-  const sideUser = document.getElementById("sideUserName");
-  const sideTen = document.getElementById("sideTenantId");
-  if (sideUser) sideUser.innerText = uData.ownerName || activeUser.email;
-  if (sideTen) sideTen.innerText = uData.tenantId;
-  
-  applyRoleBasedUI(userRole, userPermissions);
-  startLiveClockWidget();
-  resetInactivityTimer();
-  loadInstalledPrintersToUI();
-  promptMainPcRoleIfUnset();
-}
+      if (!isBgOfflinePinAuth) {
+        const activeStaffName = uData.ownerName || activeUser.email.split('@')[0];
+        localStorage.setItem("current_cashier_name", activeStaffName);
 
-updateHeaderCloudStatusBadge();
-await syncAllOfflineQueuesSafely();
-initializeRealtimeDataStreams(uData.tenantId);
-startMainPcHeartbeatLoop();
-updatePendingSyncBadgeUI();
+        if (userRole !== "owner" && !userPermissions) {
+          try {
+            const empSnap = await get(ref(dbInstance, `tenants/${uData.tenantId}/employees`));
+            if (empSnap.exists()) {
+              const allEmps = Object.values(empSnap.val());
+              const matchedEmp = allEmps.find(e => e.authUid === activeUser.uid || e.loginEmail === activeUser.email);
+              if (matchedEmp && matchedEmp.permissions) {
+                userPermissions = matchedEmp.permissions;
+              }
+            }
+          } catch (e) {}
+        }
+
+        document.getElementById("authScreen")?.classList.add("hidden");
+        document.getElementById("mainApp")?.classList.remove("hidden");
+        const sideUser = document.getElementById("sideUserName");
+        const sideTen = document.getElementById("sideTenantId");
+        if (sideUser) sideUser.innerText = uData.ownerName || activeUser.email;
+        if (sideTen) sideTen.innerText = uData.tenantId;
+
+        applyRoleBasedUI(userRole, userPermissions);
+        startLiveClockWidget();
+        resetInactivityTimer();
+        loadInstalledPrintersToUI();
+        promptMainPcRoleIfUnset();
+      }
+
+      updateHeaderCloudStatusBadge();
+      await syncAllOfflineQueuesSafely(true);
+      if (activeStreamsTenantId !== uData.tenantId) {
+        initializeRealtimeDataStreams(uData.tenantId);
+      }
+      startMainPcHeartbeatLoop();
+      updatePendingSyncBadgeUI();
     } catch (err) {
+      pendingTerminalCreds = null;
       console.error("Auth state error:", err);
       if (!navigator.onLine && localStorage.getItem("pairedHotelTenantId")) {
         showLiveToast("⚡ Offline Mode Active", "Internet නොමැති බැවින් Local Offline දත්ත භාවිත වේ.", "info", "fa-bolt");
-      } else {
+      } else if (sessionStorage.getItem("erp_offline_pin_session") !== "true") {
         renderAuthAlert("දත්ත ලබාගැනීමේ දෝෂයකි: " + err.message, true);
       }
     }
   } else {
+    // 🛡️ Never kick out an active Offline PIN cashier session if background auth fails/drops
+    if (sessionStorage.getItem("erp_offline_pin_session") === "true" && currentTenant) {
+      updateHeaderCloudStatusBadge();
+      return;
+    }
+
     setCurrentTenant(null);
     currentStaffPermissions = null;
     clearAllFirebaseStreams();
@@ -1304,33 +1538,59 @@ updatePendingSyncBadgeUI();
   }
 });
 
-// ⏱️ EVERY 1 MINUTE (60,000ms): Check Local DB & Force Auto-Sync to Cloud!
+// ⏱️ EVERY 1 MINUTE (60,000ms): Recover Auth, Auto-Switch Offline PIN -> Cloud, Streams & Force Auto-Sync!
 setInterval(async () => {
   if (!navigator.onLine || !currentTenant) return;
   
-  const hasPending = await hasPendingLocalDbData();
-  if (!hasPending) return;
-  
-  if (!authInstance.currentUser) {
+  if (sessionStorage.getItem("erp_offline_pin_session") === "true" && isFirebaseConnected) {
+    await promoteOfflinePinSessionToCloud();
+  } else if (!authInstance.currentUser) {
     await triggerBackgroundTerminalAuth();
+  } else if (activeStreamsTenantId !== currentTenant) {
+    initializeRealtimeDataStreams(currentTenant);
+    startMainPcHeartbeatLoop();
   }
-  if (authInstance.currentUser) {
+  
+  const hasPending = await hasPendingLocalDbData();
+  if (hasPending && authInstance.currentUser) {
     await syncAllOfflineQueuesSafely(true);
   }
 }, 60000);
 
-window.addEventListener("online", () => {
+window.addEventListener("online", async () => {
   updateHeaderCloudStatusBadge();
   showLiveToast("🌐 Internet Connected", "සම්බන්ධතාවය යථා තත්ත්වයට පත් විය. Cloud Sync වෙමින් පවතී...", "info", "fa-wifi");
-  if (!authInstance.currentUser && currentTenant) {
-    triggerBackgroundTerminalAuth();
-  } else if (currentTenant && isFirebaseConnected) {
-    syncAllOfflineQueuesSafely();
+  if (sessionStorage.getItem("erp_offline_pin_session") === "true" && currentTenant) {
+    await promoteOfflinePinSessionToCloud();
+  } else if (!authInstance.currentUser && currentTenant) {
+    await triggerBackgroundTerminalAuth();
+  } else if (currentTenant) {
+    if (activeStreamsTenantId !== currentTenant) {
+      initializeRealtimeDataStreams(currentTenant);
+    }
+    startMainPcHeartbeatLoop();
+    await syncAllOfflineQueuesSafely(true);
+  }
+});
+
+// 🖱️ Clickable Header Cloud Badge for Mobile/Browser fallback re-login
+document.getElementById("headerCloudStatusBadge")?.addEventListener("click", async () => {
+  if (navigator.onLine && !authInstance.currentUser && currentTenant) {
+    bgAuthFailedNeedsManualLogin = false;
+    bgAuthCooldownUntil = 0;
+    const ok = await triggerBackgroundTerminalAuth();
+    if (!ok) {
+      showLiveToast("🔐 Cloud Login Required", "Auto-Sync සඳහා Cloud Login මඟින් ලොග් වන්න.", "warning", "fa-lock");
+      window.lockTerminal();
+      switchAuthMode("online");
+    }
   }
 });
 
 window.lockTerminal = function() {
   closeSidebarDrawer();
+  sessionStorage.removeItem("erp_offline_pin_session");
+  sessionStorage.removeItem("erp_manual_login_active");
   if (Payroll && Payroll.stopKioskCameraStream) {
     Payroll.stopKioskCameraStream();
   }
@@ -1345,6 +1605,8 @@ window.logout = async function() {
   
   if (confirmFull) {
     sessionStorage.removeItem("erp_manual_login_active");
+    sessionStorage.removeItem("erp_offline_pin_session");
+    pendingTerminalCreds = null;
     clearAllFirebaseStreams();
     if (Payroll && Payroll.stopKioskCameraStream) {
       Payroll.stopKioskCameraStream();
@@ -1354,6 +1616,10 @@ window.logout = async function() {
     localStorage.removeItem("pairedHotelName");
     localStorage.removeItem("terminal_auth_email");
     localStorage.removeItem("terminal_auth_password");
+
+    if (window.electronAPI && window.electronAPI.clearTerminalCreds) {
+      try { await window.electronAPI.clearTerminalCreds(); } catch (e) {}
+    }
 
     try {
       await signOut(authInstance);
@@ -1368,6 +1634,7 @@ window.logout = async function() {
 // ==========================================================================
 function initializeRealtimeDataStreams(tenantId) {
   clearAllFirebaseStreams();
+  activeStreamsTenantId = tenantId;
   const basePath = `tenants/${tenantId}`;
 
   // 1. Profile
@@ -1393,11 +1660,11 @@ const unsubProfile = onValue(ref(dbInstance, `${basePath}/profile`), (snapshot) 
     const pTax = document.getElementById("profTaxNo");
     const pFoot = document.getElementById("profFooterNote");
 
-    if (pName && !pName.value) pName.value = prof.hotelName || "";
-if (pPhone && !pPhone.value) pPhone.value = prof.phone || "";
-if (pAddr && !pAddr.value) pAddr.value = prof.address || "";
-if (pTax && !pTax.value) pTax.value = prof.taxNo || "";
-if (pFoot && !pFoot.value) pFoot.value = prof.footerNote || "~~~Thank You~~~";
+    if (pName && document.activeElement !== pName) pName.value = prof.hotelName || "";
+if (pPhone && document.activeElement !== pPhone) pPhone.value = prof.phone || "";
+if (pAddr && document.activeElement !== pAddr) pAddr.value = prof.address || "";
+if (pTax && document.activeElement !== pTax) pTax.value = prof.taxNo || "";
+if (pFoot && document.activeElement !== pFoot) pFoot.value = prof.footerNote || "~~~Thank You~~~";
 
 // Dynamic Logo Preview Initialization
 const logoImg = document.getElementById("profLogoPreviewImg");
@@ -1422,50 +1689,59 @@ if (prof.logo) {
   activeFirebaseUnsubscribers.push(unsubProfile);
 
   // 2. Settings
-  const unsubSettings = onValue(ref(dbInstance, `${basePath}/settings`), (snapshot) => {
-    if (snapshot.exists()) {
-      erpState.settings = Object.assign({ 
-        shiftHours: 8.0, 
-        paperWidth: "80mm",
-        silentPrintEnabled: true, 
-        inventoryMode: "recipe", 
-        loyaltyEnabled: true, 
-        loyaltyRate: 100, 
-        loyaltyPointValue: 1.0 
-      }, snapshot.val());
-
-      try {
-        localStorage.setItem("cached_erp_settings", JSON.stringify(erpState.settings));
-      } catch(e) {}
-
-      syncSettingsUI();
-      POS.recalculateCartTotalsUI();
+const unsubSettings = onValue(ref(dbInstance, `${basePath}/settings`), (snapshot) => {
+  if (snapshot.exists()) {
+    erpState.settings = Object.assign({
+      shiftHours: 8.0,
+      paperWidth: "80mm",
+      silentPrintEnabled: true,
+      inventoryMode: "recipe",
+      loyaltyEnabled: true,
+      loyaltyRate: 100,
+      loyaltyPointValue: 1.0
+    }, snapshot.val());
+    
+    try {
+      localStorage.setItem("cached_erp_settings", JSON.stringify(erpState.settings));
+    } catch (e) {}
+    if (window.electronAPI && window.electronAPI.vaultSaveSnapshot) {
+      window.electronAPI.vaultSaveSnapshot({ tenantId, nodeKey: "settings", data: erpState.settings });
     }
-  });
-  activeFirebaseUnsubscribers.push(unsubSettings);
+    
+    syncSettingsUI();
+    POS.recalculateCartTotalsUI();
+  }
+});
+activeFirebaseUnsubscribers.push(unsubSettings);
 
-  // 3. Dish Categories
-  const unsubDishCat = onValue(ref(dbInstance, `${basePath}/dishCategories`), (snapshot) => {
-    erpState.dishCategories = snapshot.val() || {};
-    try {
-      localStorage.setItem("cached_erp_dishCategories", JSON.stringify(erpState.dishCategories));
-    } catch (e) {}
-    POS.renderDishCategoriesFilterUI();
-    Menu.renderDishCategoryListUI();
-    Menu.populateDishCategoryDropdown();
-  });
-  activeFirebaseUnsubscribers.push(unsubDishCat);
+// 3. Dish Categories
+const unsubDishCat = onValue(ref(dbInstance, `${basePath}/dishCategories`), (snapshot) => {
+  erpState.dishCategories = snapshot.val() || {};
+  try {
+    localStorage.setItem("cached_erp_dishCategories", JSON.stringify(erpState.dishCategories));
+  } catch (e) {}
+  if (window.electronAPI && window.electronAPI.vaultSaveSnapshot) {
+    window.electronAPI.vaultSaveSnapshot({ tenantId, nodeKey: "dishCategories", data: erpState.dishCategories });
+  }
+  POS.renderDishCategoriesFilterUI();
+  Menu.renderDishCategoryListUI();
+  Menu.populateDishCategoryDropdown();
+});
+activeFirebaseUnsubscribers.push(unsubDishCat);
 
-  // 4. Dishes
-  const unsubDishes = onValue(ref(dbInstance, `${basePath}/dishes`), (snapshot) => {
-    erpState.dishes = snapshot.val() || {};
-    try {
-      localStorage.setItem("cached_erp_dishes", JSON.stringify(erpState.dishes));
-    } catch (e) {}
-    POS.renderPOSDishesGrid();
-    Menu.renderMenuDishesTable();
-  });
-  activeFirebaseUnsubscribers.push(unsubDishes);
+// 4. Dishes
+const unsubDishes = onValue(ref(dbInstance, `${basePath}/dishes`), (snapshot) => {
+  erpState.dishes = snapshot.val() || {};
+  try {
+    localStorage.setItem("cached_erp_dishes", JSON.stringify(erpState.dishes));
+  } catch (e) {}
+  if (window.electronAPI && window.electronAPI.vaultSaveSnapshot) {
+    window.electronAPI.vaultSaveSnapshot({ tenantId, nodeKey: "dishes", data: erpState.dishes });
+  }
+  POS.renderPOSDishesGrid();
+  Menu.renderMenuDishesTable();
+});
+activeFirebaseUnsubscribers.push(unsubDishes);
 
   // 5. Raw Categories
   const unsubRawCat = onValue(ref(dbInstance, `${basePath}/rawCategories`), (snapshot) => {
@@ -1487,26 +1763,24 @@ const unsubRawItems = onValue(ref(dbInstance, `${basePath}/rawItems`), (snapshot
 });
 activeFirebaseUnsubscribers.push(unsubRawItems);
 
-  // 6.1 Store Issues
-  const recentStoreIssuesQuery = query(ref(dbInstance, `${basePath}/storeIssues`), limitToLast(40));
-  const unsubStoreIssues = onValue(recentStoreIssuesQuery, (snapshot) => {
-    erpState.storeIssues = snapshot.val() || {};
-    Inventory.renderStoreIssueHistoryTable();
-    if (Reports.activeReportTabName === "pnl") {
-      Reports.renderPnLStatement();
-    }
-  });
-  activeFirebaseUnsubscribers.push(unsubStoreIssues);
+// 6.1 Store Issues
+const unsubStoreIssues = onValue(ref(dbInstance, `${basePath}/storeIssues`), (snapshot) => {
+  erpState.storeIssues = snapshot.val() || {};
+  Inventory.renderStoreIssueHistoryTable();
+  if (Reports.activeReportTabName === "pnl") {
+    Reports.renderPnLStatement();
+  }
+});
+activeFirebaseUnsubscribers.push(unsubStoreIssues);
 
-  // 6.2 🗑️ Kitchen Spoilage / Wastage Logs (BUG #2 FIXED)
-  const recentWastageQuery = query(ref(dbInstance, `${basePath}/wastageLogs`), limitToLast(50));
-  const unsubWastage = onValue(recentWastageQuery, (snapshot) => {
-    erpState.wastageLogs = snapshot.val() || {};
-    if (Reports.activeReportTabName === "pnl") {
-      Reports.renderPnLStatement();
-    }
-  });
-  activeFirebaseUnsubscribers.push(unsubWastage);
+// 6.2 🗑️ Kitchen Spoilage / Wastage Logs
+const unsubWastage = onValue(ref(dbInstance, `${basePath}/wastageLogs`), (snapshot) => {
+  erpState.wastageLogs = snapshot.val() || {};
+  if (Reports.activeReportTabName === "pnl") {
+    Reports.renderPnLStatement();
+  }
+});
+activeFirebaseUnsubscribers.push(unsubWastage);
 
   // 7. Floor Areas
 const unsubAreas = onValue(ref(dbInstance, `${basePath}/areas`), (snapshot) => {
@@ -1545,13 +1819,13 @@ const unsubKitchen = onValue(recentKitchenQuery, (snapshot) => {
         triggerAudioAlert("newOrder");
       }
       
-      if (isMainCounterPC()) {
-        Object.entries(currentOrders).forEach(([orderId, orderData]) => {
-          if (orderData && (orderData.status === "PendingPrint" || orderData.status === "Cooking") && orderData.isPrinted === false) {
-            POS.handleIncomingCloudPrint(orderId, orderData);
-          }
-        });
-      }
+    if (isMainCounterPC()) {
+  Object.entries(currentOrders).forEach(([orderId, orderData]) => {
+    if (orderData && (orderData.status === "PendingPrint" || orderData.status === "Cooking" || orderData.status === "PendingCancelPrint") && orderData.isPrinted === false) {
+      POS.handleIncomingCloudPrint(orderId, orderData);
+    }
+  });
+}
     
     Object.keys(currentOrders).forEach(k => {
       if (currentOrders[k].status === "Ready" && prevOrders[k] && prevOrders[k].status === "Cooking") {
@@ -1571,40 +1845,47 @@ const unsubKitchen = onValue(recentKitchenQuery, (snapshot) => {
   activeFirebaseUnsubscribers.push(unsubSuppliers);
 
   // 10.1 Customers
-  const unsubCustomers = onValue(ref(dbInstance, `${basePath}/customers`), (snapshot) => {
-    erpState.customers = snapshot.val() || {};
-    try {
-      localStorage.setItem("cached_erp_customers", JSON.stringify(erpState.customers));
-    } catch (e) {}
-    Customers.renderCustomersTable();
-  });
-  activeFirebaseUnsubscribers.push(unsubCustomers);
+const unsubCustomers = onValue(ref(dbInstance, `${basePath}/customers`), (snapshot) => {
+  erpState.customers = snapshot.val() || {};
+  try {
+    localStorage.setItem("cached_erp_customers", JSON.stringify(erpState.customers));
+  } catch (e) {}
+  if (window.electronAPI && window.electronAPI.vaultSaveSnapshot) {
+    window.electronAPI.vaultSaveSnapshot({ tenantId, nodeKey: "customers", data: erpState.customers });
+  }
+  Customers.renderCustomersTable();
+});
+activeFirebaseUnsubscribers.push(unsubCustomers);
 
   // 11. Supplier Payments
-  const recentSupPayQuery = query(ref(dbInstance, `${basePath}/supplierPayments`), limitToLast(40));
-  const unsubSupPay = onValue(recentSupPayQuery, (snapshot) => {
-    erpState.supplierPayments = snapshot.val() || {};
-    Suppliers.renderSuppliersDirectoryTable();
-  });
-  activeFirebaseUnsubscribers.push(unsubSupPay);
+const unsubSupPay = onValue(ref(dbInstance, `${basePath}/supplierPayments`), (snapshot) => {
+  erpState.supplierPayments = snapshot.val() || {};
+  Suppliers.renderSuppliersDirectoryTable();
+});
+activeFirebaseUnsubscribers.push(unsubSupPay);
 
-  // 12. GRNs
-  const recentGrnQuery = query(ref(dbInstance, `${basePath}/grns`), limitToLast(30));
-  const unsubGrns = onValue(recentGrnQuery, (snapshot) => {
-    erpState.grns = snapshot.val() || {};
-    Suppliers.renderGRNHistoryTable();
-    Suppliers.renderSuppliersDirectoryTable();
-  });
-  activeFirebaseUnsubscribers.push(unsubGrns);
+// 12. GRNs
+const unsubGrns = onValue(ref(dbInstance, `${basePath}/grns`), (snapshot) => {
+  erpState.grns = snapshot.val() || {};
+  Suppliers.renderGRNHistoryTable();
+  Suppliers.renderSuppliersDirectoryTable();
+});
+activeFirebaseUnsubscribers.push(unsubGrns);
 
   // 13. Invoices (With Realtime Service Charge Report Support - Expanded Limit for Z-Report)
 const recentInvoicesQuery = query(ref(dbInstance, `${basePath}/invoices`), limitToLast(250));
   const unsubInvoices = onValue(recentInvoicesQuery, (snapshot) => {
-    const fromVal = document.getElementById("repFromDate")?.value;
-    const toVal = document.getElementById("repToDate")?.value;
-    
-    if (!fromVal && !toVal) {
-      erpState.invoices = snapshot.val() || {};
+      const fromVal = document.getElementById("repFromDate")?.value;
+      const toVal = document.getElementById("repToDate")?.value;
+      
+      if (!fromVal && !toVal) {
+        const cloudInvoices = snapshot.val() || {};
+        Object.entries(erpState.invoices || {}).forEach(([k, v]) => {
+          if (v && v._isLocalPending && !cloudInvoices[k]) {
+            cloudInvoices[k] = v;
+          }
+        });
+        erpState.invoices = cloudInvoices;
       if (Reports.activeReportTabName === "pnl") {
         Reports.renderPnLStatement();
       } else if (Reports.activeReportTabName === "hourly") {
@@ -1632,22 +1913,24 @@ const recentInvoicesQuery = query(ref(dbInstance, `${basePath}/invoices`), limit
   activeFirebaseUnsubscribers.push(unsubCredits);
 
   // 15. Petty Cash
-  const recentPettyQuery = query(ref(dbInstance, `${basePath}/pettyCash`), limitToLast(40));
-  const unsubPetty = onValue(recentPettyQuery, (snapshot) => {
-    erpState.pettyCash = snapshot.val() || {};
-    PettyCash.renderPettyCashTable();
-    if (Reports.activeReportTabName === "pnl") {
-      Reports.renderPnLStatement();
-    }
-  });
-  activeFirebaseUnsubscribers.push(unsubPetty);
+const unsubPetty = onValue(ref(dbInstance, `${basePath}/pettyCash`), (snapshot) => {
+  erpState.pettyCash = snapshot.val() || {};
+  PettyCash.renderPettyCashTable();
+  if (Reports.activeReportTabName === "pnl") {
+    Reports.renderPnLStatement();
+  }
+});
+activeFirebaseUnsubscribers.push(unsubPetty);
 
   // 16. Employees
-  const unsubEmployees = onValue(ref(dbInstance, `${basePath}/employees`), (snapshot) => {
-    erpState.employees = snapshot.val() || {};
-    try {
-      localStorage.setItem("cached_erp_employees", JSON.stringify(erpState.employees));
-    } catch (e) {}
+const unsubEmployees = onValue(ref(dbInstance, `${basePath}/employees`), (snapshot) => {
+      erpState.employees = snapshot.val() || {};
+      try {
+        localStorage.setItem("cached_erp_employees", JSON.stringify(erpState.employees));
+      } catch (e) {}
+      if (window.electronAPI && window.electronAPI.vaultSaveSnapshot) {
+        window.electronAPI.vaultSaveSnapshot({ tenantId, nodeKey: "employees", data: erpState.employees });
+      }
 
     Payroll.renderEmployeesTable();
     Tables.populateTableWaiterDropdown();
@@ -1658,39 +1941,64 @@ const recentInvoicesQuery = query(ref(dbInstance, `${basePath}/invoices`), limit
       Reports.renderWaiterSalesReport();
     }
 
-    if (authInstance.currentUser && currentUserRole !== "owner") {
-      const currentStaffEmp = Object.values(erpState.employees).find(e => e.authUid === authInstance.currentUser.uid || e.loginEmail === authInstance.currentUser.email);
-      if (currentStaffEmp && currentStaffEmp.permissions) {
-        applyRoleBasedUI(currentStaffEmp.systemRole || currentUserRole, currentStaffEmp.permissions);
-      }
-    }
+    if (authInstance.currentUser && currentUserRole !== "owner" && sessionStorage.getItem("erp_offline_pin_session") !== "true") {
+  const currentStaffEmp = Object.values(erpState.employees).find(e => e.authUid === authInstance.currentUser.uid || e.loginEmail === authInstance.currentUser.email);
+  if (currentStaffEmp && currentStaffEmp.permissions) {
+    applyRoleBasedUI(currentStaffEmp.systemRole || currentUserRole, currentStaffEmp.permissions);
+  }
+}
   });
   activeFirebaseUnsubscribers.push(unsubEmployees);
 
-  // 17. Attendance Logs
-  const recentAttQuery = query(ref(dbInstance, `${basePath}/attendance`), limitToLast(50));
-  const unsubAtt = onValue(recentAttQuery, (snapshot) => {
-    erpState.attendance = snapshot.val() || {};
-    Payroll.renderAttendanceLogsTable();
-    Payroll.renderMonthlyPayrollSheet();
-  });
-  activeFirebaseUnsubscribers.push(unsubAtt);
+  const streamStartDateObj = new Date();
+streamStartDateObj.setDate(streamStartDateObj.getDate() - 45);
+const payrollStreamStart = getLocalDateString(streamStartDateObj);
 
-  // 18. Salary Advances
-  const recentAdvQuery = query(ref(dbInstance, `${basePath}/salaryAdvances`), limitToLast(30));
-  const unsubAdvances = onValue(recentAdvQuery, (snapshot) => {
-    erpState.salaryAdvances = snapshot.val() || {};
-    Payroll.renderMonthlyPayrollSheet();
+// 17. Attendance Logs (45-Day Live Stream + On-Demand Historical Query)
+const recentAttQuery = query(ref(dbInstance, `${basePath}/attendance`), orderByChild("date"), startAt(payrollStreamStart));
+const unsubAtt = onValue(recentAttQuery, (snapshot) => {
+  const incoming = snapshot.val() || {};
+  if (!erpState.attendance) erpState.attendance = {};
+  Object.keys(erpState.attendance).forEach(k => {
+    if ((erpState.attendance[k]?.date || "") >= payrollStreamStart) {
+      delete erpState.attendance[k];
+    }
   });
-  activeFirebaseUnsubscribers.push(unsubAdvances);
+  Object.assign(erpState.attendance, incoming);
+  Payroll.renderAttendanceLogsTable();
+  Payroll.renderMonthlyPayrollSheet();
+});
+activeFirebaseUnsubscribers.push(unsubAtt);
 
-  // 18.1 Monthly Salary Adjustments
-  const recentAdjQuery = query(ref(dbInstance, `${basePath}/salaryAdjustments`), limitToLast(60));
-  const unsubAdjustments = onValue(recentAdjQuery, (snapshot) => {
-    erpState.salaryAdjustments = snapshot.val() || {};
-    Payroll.renderMonthlyPayrollSheet();
+// 18. Salary Advances (45-Day Live Stream + On-Demand Historical Query)
+const recentAdvQuery = query(ref(dbInstance, `${basePath}/salaryAdvances`), orderByChild("date"), startAt(payrollStreamStart));
+const unsubAdvances = onValue(recentAdvQuery, (snapshot) => {
+  const incoming = snapshot.val() || {};
+  if (!erpState.salaryAdvances) erpState.salaryAdvances = {};
+  Object.keys(erpState.salaryAdvances).forEach(k => {
+    if ((erpState.salaryAdvances[k]?.date || "") >= payrollStreamStart) {
+      delete erpState.salaryAdvances[k];
+    }
   });
-  activeFirebaseUnsubscribers.push(unsubAdjustments);
+  Object.assign(erpState.salaryAdvances, incoming);
+  Payroll.renderMonthlyPayrollSheet();
+});
+activeFirebaseUnsubscribers.push(unsubAdvances);
+
+// 18.1 Monthly Salary Adjustments (45-Day Live Stream + On-Demand Historical Query)
+const recentAdjQuery = query(ref(dbInstance, `${basePath}/salaryAdjustments`), orderByChild("date"), startAt(payrollStreamStart));
+const unsubAdjustments = onValue(recentAdjQuery, (snapshot) => {
+  const incoming = snapshot.val() || {};
+  if (!erpState.salaryAdjustments) erpState.salaryAdjustments = {};
+  Object.keys(erpState.salaryAdjustments).forEach(k => {
+    if ((erpState.salaryAdjustments[k]?.date || "") >= payrollStreamStart) {
+      delete erpState.salaryAdjustments[k];
+    }
+  });
+  Object.assign(erpState.salaryAdjustments, incoming);
+  Payroll.renderMonthlyPayrollSheet();
+});
+activeFirebaseUnsubscribers.push(unsubAdjustments);
 
   // 18.2 🤝 Shift Handovers Stream
   const recentHandoversQuery = query(ref(dbInstance, `${basePath}/shiftHandovers`), limitToLast(30));
@@ -1812,12 +2120,15 @@ setInterval(sendHeartbeat, 180000);
   });
   activeFirebaseUnsubscribers.push(unsubNotice);
 
-  // 21. Day-End Reports
-  const recentDayEndQuery = query(ref(dbInstance, `${basePath}/dayEndReports`), limitToLast(20));
-  const unsubDayEnd = onValue(recentDayEndQuery, (snapshot) => {
-    erpState.dayEndReports = snapshot.val() || {};
-  });
-  activeFirebaseUnsubscribers.push(unsubDayEnd);
+// 21. Day-End Reports
+const recentDayEndQuery = query(ref(dbInstance, `${basePath}/dayEndReports`), limitToLast(20));
+const unsubDayEnd = onValue(recentDayEndQuery, (snapshot) => {
+  erpState.dayEndReports = snapshot.val() || {};
+  if (window.electronAPI && window.electronAPI.vaultSaveSnapshot) {
+    window.electronAPI.vaultSaveSnapshot({ tenantId, nodeKey: "dayEndReports", data: erpState.dayEndReports });
+  }
+});
+activeFirebaseUnsubscribers.push(unsubDayEnd);
 }
 
 // 🖥️ DUAL SCREEN CUSTOMER DISPLAY TOGGLE
@@ -1972,17 +2283,31 @@ function syncSettingsUI() {
   const setSilent = document.getElementById("silentPrintEnabled");
 
   const invMode = erpState.settings?.inventoryMode || "recipe";
-  const modeRec = document.getElementById("modeRecipe");
-  const modeIss = document.getElementById("modeIssue");
-  if (modeRec && modeIss) {
-    if (invMode === "issue") {
-      modeIss.checked = true;
-      modeRec.checked = false;
-    } else {
-      modeRec.checked = true;
-      modeIss.checked = false;
-    }
+const modeRec = document.getElementById("modeRecipe");
+const modeIss = document.getElementById("modeIssue");
+if (modeRec && modeIss) {
+  if (invMode === "issue") {
+    modeIss.checked = true;
+    modeRec.checked = false;
+  } else {
+    modeRec.checked = true;
+    modeIss.checked = false;
   }
+}
+
+const billMode = erpState.settings?.billSettleMode || "direct";
+const bmDirect = document.getElementById("billModeDirect");
+const bmTwo = document.getElementById("billModeTwoStep");
+if (bmDirect && bmTwo) {
+  if (billMode === "two_step") {
+    bmTwo.checked = true;
+    bmDirect.checked = false;
+  } else {
+    bmDirect.checked = true;
+    bmTwo.checked = false;
+  }
+}
+if (POS.updateCheckoutButtonsVisibility) POS.updateCheckoutButtonsVisibility();
 
   if (setSc) setSc.checked = erpState.settings?.scEnabled || false;
   if (setScRate) setScRate.value = erpState.settings?.scRate || 10;
@@ -2016,40 +2341,201 @@ if (setCslRate) setCslRate.value = erpState.settings?.cslRate || 2.5;
   });
 }
 
-// 📡 LOCAL LAN ORDER RECEIVER LISTENER
+// 📡 LOCAL LAN ORDER RECEIVER LISTENER (SAVES TO POS CART, TABLE, KDS, VAULT & PRINTS)
 if (window.electronAPI && window.electronAPI.onLanOrderReceived) {
-  window.electronAPI.onLanOrderReceived((orderData) => {
-    triggerAudioAlert("newOrder");
-    showLiveToast(
-      "📱 Mobile Order (Offline Wi-Fi)",
-      `Table ${orderData.tableNo || 'N/A'} සඳහා ඇණවුමක් ලැබුණි. KOT/BOT Print වෙමින් පවතී...`,
-      "kitchen",
-      "fa-print"
-    );
-
-    const tempOrderId = "lan_" + Date.now();
-    const formattedOrder = {
-      ...orderData,
-      timestamp: orderData.timestamp || new Date().toISOString(),
-      status: "Cooking",
-      isPrinted: false
+  window.electronAPI.onLanOrderReceived(async (orderData) => {
+    const reqId = orderData?._lanReqId;
+    const sendAck = (payload) => {
+      if (reqId && window.electronAPI.sendLanOrderAck) {
+        window.electronAPI.sendLanOrderAck(reqId, payload);
+      }
     };
+    
+    try {
+      if (!currentTenant) {
+        sendAck({ success: false, statusCode: 503, error: "Main PC is not logged into any restaurant session" });
+        return;
+      }
+      
+      if (orderData.tenantId && orderData.tenantId !== currentTenant) {
+        sendAck({ success: false, statusCode: 403, error: "Tenant ID mismatch" });
+        return;
+      }
+      
+      const cleanOrderData = { ...orderData };
+      delete cleanOrderData._lanReqId;
+      
+      // 1. Resolve target table (handles merged tables automatically via isSameTable)
+let targetTableNo = cleanOrderData.tableNo ? String(cleanOrderData.tableNo).trim() : "";
+if (targetTableNo) {
+  const tblObj = Object.values(erpState.tables || {}).find(t => isSameTable(t.tableNo, targetTableNo));
+  if (tblObj && tblObj.status === "Merged" && tblObj.mergedInto) {
+    targetTableNo = tblObj.mergedInto;
+  }
+}
 
-    if (!erpState.kitchenOrders) erpState.kitchenOrders = {};
-    erpState.kitchenOrders[tempOrderId] = formattedOrder;
-    KDS.renderKDSOrdersGrid();
+// 2. Find or create active POS Bill for this Table
+if (!erpState.activeBills) erpState.activeBills = {};
+let targetBillKey = null;
 
-    if (orderData.tableNo) {
-      const matchedTable = Object.values(erpState.tables || {}).find(
-        t => String(t.tableNo) === String(orderData.tableNo) || parseInt(t.tableNo, 10) === parseInt(orderData.tableNo, 10)
-      );
-      if (matchedTable) {
-        matchedTable.status = "Occupied";
+if (targetTableNo) {
+  targetBillKey = Object.keys(erpState.activeBills).find(k => {
+    const b = erpState.activeBills[k];
+    if (!b || b.guestBillPrinted) return false;
+    return isSameTable(b.tableNo, targetTableNo);
+  });
+}
+      
+     if (!targetBillKey) {
+  // Check if an empty default bill is unused (only when no tableNo)
+  targetBillKey = "bill_" + Date.now() + "_" + Math.floor(10 + Math.random() * 89);
+  const tblData = targetTableNo ?
+    Object.values(erpState.tables || {}).find(t => isSameTable(t.tableNo, targetTableNo)) :
+    null;
+        
+        erpState.activeBills[targetBillKey] = {
+          name: targetTableNo ? `Table ${targetTableNo}` : `Mobile #${Object.keys(erpState.activeBills).length + 1}`,
+          orderType: cleanOrderData.orderType || (targetTableNo ? "Dine-in" : "Takeaway"),
+          tableNo: targetTableNo,
+          waiterName: cleanOrderData.waiterName || cleanOrderData.cashierName || tblData?.assignedWaiter || "",
+          customerId: "",
+          customerName: "",
+          customerPhone: "",
+          cart: [],
+          discountType: "fixed",
+          discountVal: 0,
+          loyaltyPointsRedeemed: 0,
+          selectedPayMethod: "cash",
+          guestBillPrinted: false,
+          pendingInvoiceNumber: "",
+          updatedAt: new Date().toISOString()
+        };
+      }
+      
+      const targetBill = erpState.activeBills[targetBillKey];
+      const mergedCart = Array.isArray(targetBill.cart) ? [...targetBill.cart] : [];
+      const normalizedKdsItems = [];
+      
+      // 3. Resolve dish details & merge items safely into POS Cart
+      for (const rawIt of (cleanOrderData.items || [])) {
+        let dishId = rawIt.dishId || "";
+        let dishObj = dishId ? erpState.dishes?.[dishId] : null;
+        if (!dishObj && rawIt.name) {
+          const foundDish = Object.entries(erpState.dishes || {}).find(
+            ([, d]) => (d.name || "").toLowerCase().trim() === String(rawIt.name).toLowerCase().trim()
+          );
+          if (foundDish) {
+            dishId = foundDish[0];
+            dishObj = foundDish[1];
+          }
+        }
+        
+        const itemName = dishObj?.name || rawIt.name || "Menu Item";
+        const itemPrice = parseFloat(rawIt.price ?? dishObj?.price ?? 0);
+        const qty = Math.max(1, parseInt(rawIt.qty, 10) || 1);
+        const note = rawIt.note ? String(rawIt.note).trim() : "";
+        
+        const existingCartItem = mergedCart.find(
+          c => (dishId && c.dishId === dishId) || (!dishId && c.name === itemName)
+        );
+        const isAddOn = !!existingCartItem && (parseInt(existingCartItem.sentQty) || 0) > 0;
+        
+        if (existingCartItem) {
+          existingCartItem.qty = (parseInt(existingCartItem.qty) || 0) + qty;
+          existingCartItem.sentQty = (parseInt(existingCartItem.sentQty) || 0) + qty;
+          if (note) {
+            existingCartItem.note = existingCartItem.note && !existingCartItem.note.includes(note) ?
+              `${existingCartItem.note}; ${note}` :
+              (existingCartItem.note || note);
+          }
+        } else {
+          mergedCart.push({
+            dishId: dishId || `lan_item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            name: itemName,
+            price: itemPrice,
+            qty: qty,
+            sentQty: qty,
+            note: note
+          });
+        }
+        
+        normalizedKdsItems.push({
+          dishId: dishId || "",
+          name: itemName,
+          qty: qty,
+          note: note,
+          isAddOn: isAddOn
+        });
+      }
+      
+      targetBill.cart = mergedCart;
+      if (!targetBill.waiterName && (cleanOrderData.waiterName || cleanOrderData.cashierName)) {
+        targetBill.waiterName = cleanOrderData.waiterName || cleanOrderData.cashierName;
+      }
+      targetBill.updatedAt = new Date().toISOString();
+      
+      // 4. Persist updated Bill to Cloud or Offline Hard-Disk Vault
+      if (isRealCloudReady()) {
+        set(ref(dbInstance, `tenants/${currentTenant}/activeBills/${targetBillKey}`), targetBill).catch(() => {});
+      } else if (window.electronAPI.vaultSaveDirtyBill) {
+        await window.electronAPI.vaultSaveDirtyBill({
+          tenantId: currentTenant,
+          billKey: targetBillKey,
+          billData: targetBill,
+          tableNo: targetTableNo,
+          updatedAt: targetBill.updatedAt
+        }).catch(() => {});
+      }
+      
+      // 5. Update KDS
+      const tempOrderId = "lan_" + Date.now();
+      const formattedOrder = {
+        ...cleanOrderData,
+        tableNo: targetTableNo || "N/A",
+        items: normalizedKdsItems,
+        timestamp: cleanOrderData.timestamp || new Date().toISOString(),
+        status: "Cooking",
+        isPrinted: false
+      };
+      
+      if (!erpState.kitchenOrders) erpState.kitchenOrders = {};
+      erpState.kitchenOrders[tempOrderId] = formattedOrder;
+      KDS.renderKDSOrdersGrid();
+      
+   // 6. Mark Table Occupied & Refresh Floor Plan / POS UI
+if (targetTableNo) {
+  const matchedTableEntry = Object.entries(erpState.tables || {}).find(
+    ([, t]) => isSameTable(t.tableNo, targetTableNo)
+  );
+        if (matchedTableEntry) {
+          matchedTableEntry[1].status = "Occupied";
+          if (isRealCloudReady()) {
+            update(ref(dbInstance, `tenants/${currentTenant}/tables/${matchedTableEntry[0]}`), { status: "Occupied" }).catch(() => {});
+          }
+        }
         Tables.renderTablesFloorGrid();
       }
+      
+      POS.renderBillTabsBar();
+      if (activeBillId === targetBillKey) {
+        POS.syncActiveBillToFormUI();
+      }
+      
+      // 7. Alert & Print KOT/BOT (forced on LAN receiver PC)
+      triggerAudioAlert("newOrder");
+      showLiveToast(
+        "📱 Mobile Order (Offline Wi-Fi)",
+        `Table ${targetTableNo || 'N/A'} සඳහා ඇණවුමක් POS Bill එකට එකතු විය. KOT/BOT Print වේ...`,
+        "kitchen",
+        "fa-print"
+      );
+      
+      POS.handleIncomingCloudPrint(tempOrderId, formattedOrder, true);
+      sendAck({ success: true, billKey: targetBillKey });
+    } catch (err) {
+      console.error("LAN order handling error:", err);
+      sendAck({ success: false, statusCode: 500, error: err.message });
     }
-
-    POS.handleIncomingCloudPrint(tempOrderId, formattedOrder);
   });
 }
 
