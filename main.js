@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, screen, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, screen, shell, Menu, safeStorage } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
@@ -23,17 +23,31 @@ process.on('unhandledRejection', (reason, promise) => {
   console.error("CRITICAL: Unhandled Promise Rejection at:", promise, "reason:", reason);
 });
 
-// 🌐 1.1 HELPER: GET LOCAL WI-FI / ETHERNET IP ADDRESS (ROUTER LOCAL IP)
+// 🌐 1.1 HELPER: GET REAL WI-FI / ETHERNET IP ADDRESS (SKIPS VIRTUAL ADAPTERS)
 function getLocalIpAddress() {
   const interfaces = os.networkInterfaces();
+  const virtualKeywords = ['virtual', 'vmware', 'vbox', 'vethernet', 'wsl', 'hyper-v', 'docker', 'tun', 'tap', 'tailscale', 'zerotier', 'loopback'];
+  const candidates = [];
+  
   for (const ifaceName in interfaces) {
+    const lowerName = ifaceName.toLowerCase();
+    const isVirtual = virtualKeywords.some(k => lowerName.includes(k));
     for (const iface of interfaces[ifaceName]) {
       if (iface.family === 'IPv4' && !iface.internal) {
-        return iface.address;
+        candidates.push({
+          ip: iface.address,
+          isVirtual,
+          isPrivateLan: /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(iface.address)
+        });
       }
     }
   }
-  return '127.0.0.1';
+  
+  const realLan = candidates.find(c => !c.isVirtual && c.isPrivateLan);
+  if (realLan) return realLan.ip;
+  const anyReal = candidates.find(c => !c.isVirtual);
+  if (anyReal) return anyReal.ip;
+  return candidates[0]?.ip || '127.0.0.1';
 }
 
 // 🛡️ 1.2 UNIVERSAL WINDOWS FOCUS RECOVERY HELPER (UNFREEZES TEXTBOXES IN 1MS)
@@ -50,6 +64,46 @@ function restoreWindowNativeFocus() {
 // 📡 IPC LISTENER TO FIX FROZEN INPUTS
 ipcMain.on('fix-focus', () => {
   restoreWindowNativeFocus();
+});
+
+// 🔐 SECURE OS-ENCRYPTED TERMINAL CREDENTIALS (NO PLAINTEXT ON DISK)
+const getTerminalCredPath = () => path.join(app.getPath('userData'), 'terminal_auth.vault');
+
+ipcMain.handle('auth-save-terminal-creds', async (event, { email, password, tenantId }) => {
+  try {
+    if (!safeStorage || !safeStorage.isEncryptionAvailable()) {
+      return { success: false, error: 'OS Encryption unavailable' };
+    }
+    const payload = JSON.stringify({ email, password, tenantId });
+    const encrypted = safeStorage.encryptString(payload);
+    fs.writeFileSync(getTerminalCredPath(), encrypted);
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
+ipcMain.handle('auth-get-terminal-creds', async () => {
+  try {
+    const filePath = getTerminalCredPath();
+    if (!fs.existsSync(filePath)) return null;
+    if (!safeStorage || !safeStorage.isEncryptionAvailable()) return null;
+    const encrypted = fs.readFileSync(filePath);
+    const decrypted = safeStorage.decryptString(encrypted);
+    return JSON.parse(decrypted);
+  } catch (err) {
+    return null;
+  }
+});
+
+ipcMain.handle('auth-clear-terminal-creds', async () => {
+  try {
+    const filePath = getTerminalCredPath();
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
 });
 
 // 📡 1.3 OFFLINE LOCAL LAN HTTP PRINT SERVER
@@ -83,41 +137,91 @@ function startLocalLanPrintServer() {
       }
 
       if (req.method === 'POST' && (url === '/api/order' || url === '/api/kot')) {
-        let body = '';
-        req.on('data', chunk => {
-          body += chunk.toString();
-        });
-
-        req.on('end', () => {
-          try {
-            const orderData = JSON.parse(body);
-            if (!orderData || !orderData.items || !Array.isArray(orderData.items)) {
-              res.writeHead(400, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ success: false, error: 'Invalid order items payload' }));
-              return;
-            }
-
-            console.log(`📥 [LAN Server] Offline Order Received from Mobile for Table: ${orderData.tableNo || 'N/A'}`);
-
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('lan-order-received', orderData);
-            }
-
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({
-              success: true,
-              message: 'Order successfully received via Local Wi-Fi and sent to printer',
-              tableNo: orderData.tableNo || 'N/A',
-              timestamp: new Date().toISOString()
-            }));
-          } catch (err) {
-            console.error("Local Order Parsing Error:", err.message);
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ success: false, error: err.message }));
-          }
-        });
+  let body = '';
+  let aborted = false;
+  const MAX_BODY_BYTES = 1024 * 1024; // 1MB DoS Protection
+  
+  req.on('data', chunk => {
+    if (aborted) return;
+    body += chunk.toString();
+    if (Buffer.byteLength(body, 'utf8') > MAX_BODY_BYTES) {
+      aborted = true;
+      res.writeHead(413, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: 'Payload too large' }));
+      req.destroy();
+    }
+  });
+  
+  req.on('end', () => {
+    if (aborted) return;
+  try {
+  const orderData = JSON.parse(body);
+  if (!orderData || !orderData.tenantId || !Array.isArray(orderData.items) || orderData.items.length === 0) {
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: false, error: 'Missing tenantId or empty order items payload' }));
+    return;
+  }
+      
+      const hasValidItems = orderData.items.every(
+        it => it && (it.dishId || it.name) && parseFloat(it.qty || 0) > 0
+      );
+      if (!hasValidItems) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: 'Each item must have dishId/name and qty > 0' }));
         return;
       }
+      
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: 'Main POS window unavailable' }));
+        return;
+      }
+      
+      const reqId = `lan_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
+      let responded = false;
+      
+      const ackChannel = `lan-order-ack-${reqId}`;
+      const timeoutTimer = setTimeout(() => {
+        if (!responded) {
+          responded = true;
+          ipcMain.removeAllListeners(ackChannel);
+          res.writeHead(504, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Main POS did not confirm order receipt in time' }));
+        }
+      }, 7000);
+      
+      ipcMain.once(ackChannel, (evt, ackResult) => {
+        if (responded) return;
+        responded = true;
+        clearTimeout(timeoutTimer);
+        if (ackResult && ackResult.success) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            success: true,
+            message: 'Order received, saved to POS Bill, and sent to printer',
+            tableNo: orderData.tableNo || 'N/A',
+            billKey: ackResult.billKey || '',
+            timestamp: new Date().toISOString()
+          }));
+        } else {
+          res.writeHead(ackResult?.statusCode || 400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            success: false,
+            error: ackResult?.error || 'Failed to process order on Main POS'
+          }));
+        }
+      });
+      
+      console.log(`📥 [LAN Server] Offline Order Received from Mobile for Table: ${orderData.tableNo || 'N/A'}`);
+      mainWindow.webContents.send('lan-order-received', { ...orderData, _lanReqId: reqId });
+    } catch (err) {
+      console.error("Local Order Parsing Error:", err.message);
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: 'Invalid JSON: ' + err.message }));
+    }
+  });
+  return;
+}
 
       res.writeHead(404, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ success: false, error: 'Endpoint not found' }));
@@ -558,6 +662,7 @@ async function executeSinglePrintTask({ printerName, htmlContent, paperWidth = "
               visibility: visible !important;
               color: #000000 !important;
             }
+            .hidden { display: none !important; }
             .text-center { text-align: center !important; }
             .text-right { text-align: right !important; }
             .text-left { text-align: left !important; }
@@ -565,19 +670,45 @@ async function executeSinglePrintTask({ printerName, htmlContent, paperWidth = "
             .font-black { font-weight: 900 !important; }
             .font-mono { font-family: 'Courier New', Courier, monospace !important; }
             .uppercase { text-transform: uppercase !important; }
+            .underline { text-decoration: underline !important; }
+            .italic { font-style: italic !important; }
+            .tracking-wide { letter-spacing: 0.025em !important; }
+            .tracking-widest { letter-spacing: 0.08em !important; }
             .flex { 
               display: flex !important; 
               justify-content: space-between !important; 
               align-items: flex-start !important; 
               width: 100% !important; 
             }
+            .grid { display: grid !important; width: 100% !important; }
+            .grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+            .grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+            .gap-1 { gap: 4px !important; }
+            .gap-4 { gap: 10px !important; }
             .space-y-0\\.5 > * + * { margin-top: 2px !important; }
             .space-y-1 > * + * { margin-top: 3px !important; }
             .space-y-1\\.5 > * + * { margin-top: 4px !important; }
+            .pt-1 { padding-top: 3px !important; }
+            .pt-3 { padding-top: 10px !important; }
+            .pt-4 { padding-top: 14px !important; }
+            .py-0\\.5 { padding-top: 2px !important; padding-bottom: 2px !important; }
+            .mb-2 { margin-bottom: 6px !important; }
+            .my-0\\.5 { margin-top: 2px !important; margin-bottom: 2px !important; }
+            .my-1 { margin-top: 4px !important; margin-bottom: 4px !important; }
+            .my-2 { margin-top: 8px !important; margin-bottom: 8px !important; }
+            .text-\\[8px\\], .text-\\[8\\.5px\\] { font-size: ${is58mm ? '7.5px' : '8.5px'} !important; }
+            .text-\\[9px\\], .text-\\[9\\.5px\\] { font-size: ${is58mm ? '8.5px' : '9.5px'} !important; }
+            .text-\\[10px\\] { font-size: ${is58mm ? '9px' : '10px'} !important; }
+            .text-\\[11px\\], .text-\\[11\\.5px\\] { font-size: ${is58mm ? '10px' : '11.5px'} !important; }
+            .text-xs { font-size: ${is58mm ? '10px' : '11.5px'} !important; }
+            .text-sm { font-size: ${is58mm ? '11.5px' : '13px'} !important; }
             .border-b { border-bottom: 1px dashed #000000 !important; padding-bottom: 2px !important; margin-bottom: 2px !important; }
             .border-b-2 { border-bottom: 2px solid #000000 !important; padding-bottom: 3px !important; margin-bottom: 3px !important; }
-            .border-t { border-top: 1px dashed #000000 !important; padding-top: 2px !important; margin-top: 2px !important; }
+            .border-t { border-top: 1px solid #000000 !important; padding-top: 2px !important; margin-top: 2px !important; }
             .border-t-2 { border-top: 2px solid #000000 !important; padding-top: 3px !important; margin-top: 3px !important; }
+            .border-dotted { border-style: dotted !important; }
+            .border-dashed { border-style: dashed !important; }
+            .border-black { border-color: #000000 !important; }
             .truncate { 
               overflow: hidden !important; 
               text-overflow: ellipsis !important; 
@@ -700,6 +831,12 @@ app.on('window-all-closed', () => {
 app.on('activate', () => {
   if (BrowserWindow.getAllWindows().length === 0) {
     createWindow();
+  }
+});
+
+ipcMain.handle('minimize-app', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.minimize();
   }
 });
 
