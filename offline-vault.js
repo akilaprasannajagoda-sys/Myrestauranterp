@@ -83,7 +83,7 @@ function writeSnapshotToDisk() {
 
 function registerOfflineVaultHandlers(ipcMain, app) {
   initVaultPath(app);
-
+  
   // 1. Save Offline Invoice Atomically (Must succeed before printing!)
   ipcMain.handle('vault-add-invoice', async (event, payload) => {
     try {
@@ -91,7 +91,7 @@ function registerOfflineVaultHandlers(ipcMain, app) {
       if (!tenantId || !invoiceNumber) {
         return { success: false, error: 'Missing tenantId or invoiceNumber' };
       }
-
+      
       const idx = vaultCache.invoices.findIndex(
         x => x.tenantId === tenantId && x.invoiceNumber === invoiceNumber
       );
@@ -100,7 +100,7 @@ function registerOfflineVaultHandlers(ipcMain, app) {
       } else {
         vaultCache.invoices.push(payload);
       }
-
+      
       if (payload.settledBillKey) {
         const hasSettled = vaultCache.settledBills.some(
           b => b.tenantId === tenantId && b.billKey === payload.settledBillKey
@@ -117,7 +117,7 @@ function registerOfflineVaultHandlers(ipcMain, app) {
           d => !(d.tenantId === tenantId && d.billKey === payload.settledBillKey)
         );
       }
-
+      
       writeVaultToDisk();
       return { success: true };
     } catch (err) {
@@ -125,30 +125,46 @@ function registerOfflineVaultHandlers(ipcMain, app) {
       return { success: false, error: err.message };
     }
   });
-
+  
   // 2. Get Pending Offline Invoices (Instant RAM Read)
   ipcMain.handle('vault-get-invoices', async (event, tenantId) => {
     if (!tenantId) return [];
     return vaultCache.invoices.filter(x => x.tenantId === tenantId);
   });
-
+  
   // 3. Record Sync Error Message on Failed Invoice
-  ipcMain.handle('vault-mark-invoice-error', async (event, { tenantId, invoiceNumber, errorMsg }) => {
-    try {
-      const target = vaultCache.invoices.find(
-        x => x.tenantId === tenantId && x.invoiceNumber === invoiceNumber
-      );
-      if (target) {
-        target.syncError = errorMsg || 'Sync failed';
-        target.lastAttemptAt = new Date().toISOString();
-        writeVaultToDisk();
-      }
-      return { success: true };
-    } catch (err) {
-      return { success: false, error: err.message };
+ipcMain.handle('vault-mark-invoice-error', async (event, { tenantId, invoiceNumber, errorMsg }) => {
+  try {
+    const target = vaultCache.invoices.find(
+      x => x.tenantId === tenantId && x.invoiceNumber === invoiceNumber
+    );
+    if (target) {
+      target.syncError = errorMsg || 'Sync failed';
+      target.lastAttemptAt = new Date().toISOString();
+      writeVaultToDisk();
     }
-  });
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
 
+// 3.1 Update Sync Flags or Void Status Atomically inside Vault
+ipcMain.handle('vault-update-invoice', async (event, { tenantId, invoiceNumber, patch }) => {
+  try {
+    const target = vaultCache.invoices.find(
+      x => x.tenantId === tenantId && x.invoiceNumber === invoiceNumber
+    );
+    if (target && patch && typeof patch === 'object') {
+      Object.assign(target, patch);
+      writeVaultToDisk();
+    }
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+  
   // 4. Remove Invoice ONLY after Firebase confirms upload
   ipcMain.handle('vault-remove-invoice', async (event, { tenantId, invoiceNumber }) => {
     try {
@@ -161,13 +177,13 @@ function registerOfflineVaultHandlers(ipcMain, app) {
       return { success: false, error: err.message };
     }
   });
-
+  
   // 5. Settled Bills Lock
   ipcMain.handle('vault-get-settled-bills', async (event, tenantId) => {
     if (!tenantId) return [];
     return vaultCache.settledBills.filter(b => b.tenantId === tenantId);
   });
-
+  
   ipcMain.handle('vault-clear-settled-bill', async (event, { tenantId, billKey }) => {
     try {
       vaultCache.settledBills = vaultCache.settledBills.filter(
@@ -179,7 +195,7 @@ function registerOfflineVaultHandlers(ipcMain, app) {
       return { success: false, error: err.message };
     }
   });
-
+  
   // 6. Dirty Active Bills (Main PC Offline Open Tables Protection)
   ipcMain.handle('vault-save-dirty-bill', async (event, payload) => {
     try {
@@ -196,12 +212,12 @@ function registerOfflineVaultHandlers(ipcMain, app) {
       return { success: false, error: err.message };
     }
   });
-
+  
   ipcMain.handle('vault-get-dirty-bills', async (event, tenantId) => {
     if (!tenantId) return [];
     return vaultCache.dirtyActiveBills.filter(d => d.tenantId === tenantId);
   });
-
+  
   ipcMain.handle('vault-clear-dirty-bill', async (event, { tenantId, billKey }) => {
     try {
       vaultCache.dirtyActiveBills = vaultCache.dirtyActiveBills.filter(
@@ -213,7 +229,7 @@ function registerOfflineVaultHandlers(ipcMain, app) {
       return { success: false, error: err.message };
     }
   });
-
+  
   // 7. Petty Cash Vault
   ipcMain.handle('vault-add-petty', async (event, payload) => {
     try {
@@ -225,12 +241,12 @@ function registerOfflineVaultHandlers(ipcMain, app) {
       return { success: false, error: err.message };
     }
   });
-
+  
   ipcMain.handle('vault-get-petty', async (event, tenantId) => {
     if (!tenantId) return [];
     return vaultCache.pettyCash.filter(p => p.tenantId === tenantId);
   });
-
+  
   ipcMain.handle('vault-remove-petty', async (event, { tenantId, id }) => {
     try {
       vaultCache.pettyCash = vaultCache.pettyCash.filter(
@@ -242,7 +258,7 @@ function registerOfflineVaultHandlers(ipcMain, app) {
       return { success: false, error: err.message };
     }
   });
-
+  
   // 8. Attendance Vault
   ipcMain.handle('vault-add-attendance', async (event, payload) => {
     try {
@@ -258,12 +274,12 @@ function registerOfflineVaultHandlers(ipcMain, app) {
       return { success: false, error: err.message };
     }
   });
-
+  
   ipcMain.handle('vault-get-attendance', async (event, tenantId) => {
     if (!tenantId) return [];
     return vaultCache.attendance.filter(a => a.tenantId === tenantId);
   });
-
+  
   ipcMain.handle('vault-remove-attendance', async (event, { tenantId, id }) => {
     try {
       vaultCache.attendance = vaultCache.attendance.filter(
@@ -275,7 +291,7 @@ function registerOfflineVaultHandlers(ipcMain, app) {
       return { success: false, error: err.message };
     }
   });
-
+  
   // 9. Tenant Offline Snapshot Cache (Logo, Profile, Tables, Raw Items, ActiveBills)
   ipcMain.handle('vault-save-snapshot', async (event, { tenantId, nodeKey, data }) => {
     try {
@@ -289,7 +305,7 @@ function registerOfflineVaultHandlers(ipcMain, app) {
       return { success: false, error: err.message };
     }
   });
-
+  
   ipcMain.handle('vault-get-snapshot', async (event, tenantId) => {
     if (!tenantId) return null;
     return snapshotCache[tenantId] || null;
