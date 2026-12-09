@@ -222,10 +222,10 @@ export async function applyReportDateFilter(forceRefresh = false) {
   }
 }
 
-export function getFilteredInvoicesList() {
+export function getFilteredInvoicesList(ignorePayMethodFilter = false) {
   const fromVal = document.getElementById("repFromDate")?.value;
   const toVal = document.getElementById("repToDate")?.value;
-  const payFilter = document.getElementById("repPayMethodFilter")?.value || "ALL";
+  const payFilter = ignorePayMethodFilter ? "ALL" : (document.getElementById("repPayMethodFilter")?.value || "ALL");
   
   const fromTime = fromVal ? new Date(fromVal).getTime() : 0;
   const toTime = toVal ? new Date(toVal).getTime() : Infinity;
@@ -447,11 +447,8 @@ export function renderPnLStatement() {
   let totalLoyaltyDiscounts = 0;
   let recipeBOMCost = 0;
 
-  Object.values(erpState.invoices || {}).forEach(inv => {
-    if (inv.status === "Voided") return;
-
-    const invTime = new Date(inv.createdAt || 0).getTime();
-    if (invTime < fromTime || invTime > toTime) return;
+  getFilteredInvoicesList(true).forEach(([, inv]) => {
+      if (inv.status === "Voided") return;
 
     const sub = parseFloat(inv.subtotal || 0);
     const disc = parseFloat(inv.discountAmount || 0);
@@ -517,16 +514,17 @@ export function renderPnLStatement() {
     }
   });
 
-  // 4. PETTY CASH OPERATING EXPENSES
-  let totalPettyExpenses = 0;
-  Object.values(erpState.pettyCash || {}).forEach(p => {
-    const pTime = new Date(p.timestamp || p.date || 0).getTime();
-    if (pTime >= fromTime && pTime <= toTime) {
-      if (p.type === "out") {
-        totalPettyExpenses += parseFloat(p.amount || 0);
-      }
+// 4. PETTY CASH OPERATING EXPENSES (Strictly excludes Cash Drawer Floats)
+let totalPettyExpenses = 0;
+Object.values(erpState.pettyCash || {}).forEach(p => {
+  if (!p || p.isDrawerFloat === true || p.category === "Main Cash Drawer Top-up") return;
+  const pTime = new Date(p.timestamp || p.date || 0).getTime();
+  if (pTime >= fromTime && pTime <= toTime) {
+    if (p.type === "out") {
+      totalPettyExpenses += parseFloat(p.amount || 0);
     }
-  });
+  }
+});
 
   // 5. FINAL P&L METRICS
   const totalFoodCostCOGS = (invMode === "issue") ? productionStoreIssuesCost : recipeBOMCost;
@@ -640,12 +638,10 @@ export function renderHourlyVelocityReport() {
   let grandFilteredRevenue = 0;
   let grandFilteredOrders = 0;
 
-  Object.values(erpState.invoices || {}).forEach(inv => {
-    if (inv.status === "Voided") return;
-
-    const invDate = new Date(inv.createdAt || 0);
-    const invTime = invDate.getTime();
-    if (invTime < fromTime || invTime > toTime) return;
+  getFilteredInvoicesList(true).forEach(([, inv]) => {
+      if (inv.status === "Voided") return;
+      
+      const invDate = new Date(inv.createdAt || 0);
 
     const hourIdx = invDate.getHours();
     const net = parseFloat(inv.netTotal || 0);
@@ -736,11 +732,8 @@ export function renderWaiterSalesReport() {
   let totalScPool = 0;
   let totalDineInTablesServed = 0;
 
-  Object.values(erpState.invoices || {}).forEach(inv => {
-    if (inv.status === "Voided") return;
-
-    const invTime = new Date(inv.createdAt || 0).getTime();
-    if (invTime < fromTime || invTime > toTime) return;
+  getFilteredInvoicesList(true).forEach(([, inv]) => {
+      if (inv.status === "Voided") return;
 
     const waiter = inv.waiterName || "Unassigned Waiter";
     const net = parseFloat(inv.netTotal || 0);
@@ -810,51 +803,44 @@ export function renderServiceChargeReport() {
   const tbody = document.getElementById("repServiceChargeTableBody");
   const countBadge = document.getElementById("repScRecordCountBadge");
   if (!tbody) return;
-
-  const fromVal = document.getElementById("repFromDate")?.value;
-  const toVal = document.getElementById("repToDate")?.value;
-
-  const fromTime = fromVal ? new Date(fromVal).getTime() : 0;
-  const toTime = toVal ? new Date(toVal).getTime() : Infinity;
-
-  const list = Object.values(erpState.invoices || {}).filter(inv => {
-    if (inv.status === "Voided") return false;
-    const invTime = new Date(inv.createdAt || 0).getTime();
-    if (invTime < fromTime || invTime > toTime) return false;
-    return parseFloat(inv.scAmount || 0) > 0;
-  });
-
+  
+  const list = getFilteredInvoicesList(true)
+    .map(([, inv]) => inv)
+    .filter(inv => inv.status !== "Voided" && parseFloat(inv.scAmount || 0) > 0);
+  
   let totalScPool = 0;
   let totalDineInSales = 0;
-
+  
   list.forEach(inv => {
     totalScPool += parseFloat(inv.scAmount || 0);
-    totalDineInSales += parseFloat(inv.subtotal || 0);
+    const netSale = Math.max(0, parseFloat(inv.subtotal || 0) - parseFloat(inv.discountAmount || 0) - parseFloat(inv.loyaltyDiscount || 0));
+    totalDineInSales += netSale;
   });
-
+  
   const avgScPerBill = list.length > 0 ? (totalScPool / list.length) : 0;
-
+  
   const poolEl = document.getElementById("repScTotalPool");
   const countEl = document.getElementById("repScBillsCount");
   const dineSalesEl = document.getElementById("repScTotalDineInSales");
   const avgEl = document.getElementById("repScAveragePerBill");
-
+  
   if (poolEl) poolEl.innerText = `Rs. ${totalScPool.toFixed(2)}`;
   if (countEl) countEl.innerText = `${list.length} Bills`;
   if (dineSalesEl) dineSalesEl.innerText = `Rs. ${totalDineInSales.toFixed(2)}`;
   if (avgEl) avgEl.innerText = `Rs. ${avgScPerBill.toFixed(2)}`;
   if (countBadge) countBadge.innerText = `${list.length} Bills`;
-
+  
   if (list.length === 0) {
     tbody.innerHTML = `<tr><td colspan="7" class="text-center py-10 text-gray-400">තෝරාගත් කාලසීමාව තුළ Service Charge සහිත බිල්පත් හමු නොවීය...</td></tr>`;
     return;
   }
-
+  
   list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-
+  
   tbody.innerHTML = "";
   list.forEach(inv => {
     const scRate = erpState.settings?.scRate || 10;
+    const netSale = Math.max(0, parseFloat(inv.subtotal || 0) - parseFloat(inv.discountAmount || 0) - parseFloat(inv.loyaltyDiscount || 0));
     const tr = document.createElement("tr");
     tr.className = "hover:bg-gray-50 border-b border-gray-100";
     tr.innerHTML = `
@@ -862,7 +848,7 @@ export function renderServiceChargeReport() {
       <td class="p-3.5 text-gray-500">${new Date(inv.createdAt || Date.now()).toLocaleString()}</td>
       <td class="p-3.5 font-bold text-gray-800">Table ${inv.tableNo || 'N/A'}</td>
       <td class="p-3.5 font-bold text-gray-700">${inv.waiterName || 'Unassigned'}</td>
-      <td class="p-3.5 text-right font-bold text-gray-800">Rs. ${parseFloat(inv.subtotal || 0).toFixed(2)}</td>
+      <td class="p-3.5 text-right font-bold text-gray-800">Rs. ${netSale.toFixed(2)}</td>
       <td class="p-3.5 text-center font-bold text-purple-700">${scRate}%</td>
       <td class="p-3.5 text-right font-black text-purple-700">Rs. ${parseFloat(inv.scAmount || 0).toFixed(2)}</td>
     `;
@@ -870,18 +856,35 @@ export function renderServiceChargeReport() {
   });
 }
 
-// 🔒 MANAGER OVERRIDE VERIFICATION (TOAST SAFE)
-export function requestManagerVoidOverride(invoiceId) {
-  pendingVoidInvoiceId = invoiceId;
-  const inv = erpState.invoices[invoiceId];
-  if (!inv) return;
+function findInvoiceForVoid(invoiceId) {
+  if (erpState.invoices && erpState.invoices[invoiceId]) {
+    return erpState.invoices[invoiceId];
+  }
+  const invNum = String(invoiceId || "").replace(/^inv_/, "");
+  const localItem = (cachedPendingLocalInvoices || []).find(x => (x.invoiceData || x).invoiceNumber === invNum);
+  return localItem ? (localItem.invoiceData || localItem) : null;
+}
 
+// 🔒 MANAGER OVERRIDE VERIFICATION (OWNER DIRECT + SECURE MANAGER PIN)
+export function requestManagerVoidOverride(invoiceId) {
+  const inv = findInvoiceForVoid(invoiceId);
+  if (!inv) return;
+  
+  if (currentUserRole === "owner") {
+    if (confirm(`Invoice #${inv.invoiceNumber} (Rs. ${parseFloat(inv.netTotal || 0).toFixed(2)}) අවලංගු කිරීමට (Void) අවශ්‍යද?`)) {
+      const ownerName = localStorage.getItem("current_cashier_name") || "Owner";
+      executeVoidInvoiceProcess(invoiceId, `${ownerName} (Owner)`);
+    }
+    return;
+  }
+  
+  pendingVoidInvoiceId = invoiceId;
   const desc = document.getElementById("managerOverrideDesc");
   if (desc) desc.innerText = `Invoice #${inv.invoiceNumber} (Rs. ${inv.netTotal}) අවලංගු කිරීමට Manager PIN එක ඇතුළත් කරන්න:`;
-
+  
   const pinIn = document.getElementById("managerOverridePinInput");
   if (pinIn) pinIn.value = "";
-
+  
   document.getElementById("managerOverrideModal")?.classList.remove("hidden");
   setTimeout(() => pinIn?.focus(), 50);
 }
@@ -894,7 +897,7 @@ export function closeManagerOverrideModal() {
 export async function submitManagerOverrideAction() {
   const enteredPin = document.getElementById("managerOverridePinInput")?.value.trim();
   if (!enteredPin || !pendingVoidInvoiceId) return;
-
+  
   let matchedManager = null;
   for (const e of Object.values(erpState.employees || {})) {
     const role = (e.role || "").toLowerCase().trim();
@@ -907,10 +910,8 @@ export async function submitManagerOverrideAction() {
       }
     }
   }
-
-  const isOwnerDefault = (Object.values(erpState.employees || {}).length === 0 && enteredPin === "1234");
-
-  if (!matchedManager && !isOwnerDefault) {
+  
+  if (!matchedManager) {
     showLiveToast("🚫 අවසර නැත", "බලයලත් Manager කෙනෙකුගේ PIN අංකයක් නොවේ! කරුණාකර නිවැරදි PIN එක ඇතුළත් කරන්න.", "warning", "fa-shield-halved");
     const pinIn = document.getElementById("managerOverridePinInput");
     if (pinIn) {
@@ -919,18 +920,18 @@ export async function submitManagerOverrideAction() {
     }
     return;
   }
-
+  
   const idToVoid = pendingVoidInvoiceId;
-  const authorizerName = matchedManager ? matchedManager.name : "Admin Manager";
+  const authorizerName = matchedManager.name;
   closeManagerOverrideModal();
   await executeVoidInvoiceProcess(idToVoid, authorizerName);
 }
 
-// 🔒 EXECUTE VOID INVOICE ENGINE (BUG #11 FIXED)
+// 🔒 EXECUTE VOID INVOICE ENGINE (CLOUD + LOCAL VAULT SAFE)
 export async function executeVoidInvoiceProcess(invoiceId, authorizedByName = "Manager") {
-  const inv = erpState.invoices[invoiceId];
+  const inv = findInvoiceForVoid(invoiceId);
   if (!inv) return;
-
+  
   const reason = await showCustomInputModal(
     `Void Invoice #${inv.invoiceNumber}`,
     "අවලංගු කිරීමට හේතුව (උදා: Wrong Item, Cancelled)",
@@ -938,102 +939,156 @@ export async function executeVoidInvoiceProcess(invoiceId, authorizedByName = "M
     "බිල්පත අවලංගු කිරීමට නිල හේතුව සටහන් කරන්න",
     "fa-ban"
   );
-
+  
   if (!reason || !reason.trim()) {
     showLiveToast("ℹ️ Void Cancelled", "හේතුවක් ඇතුළත් නොකළ නිසා බිල අවලංගු නොවුණි.", "info", "fa-circle-info");
     return;
   }
-
+  
+  const voidFields = {
+    status: "Voided",
+    voidReason: reason.trim(),
+    voidedAt: new Date().toISOString(),
+    voidAuthorizedBy: authorizedByName
+  };
+  
   try {
-    if (dbRef && updateFn && currentTenant) {
-      await updateFn(dbRef(`tenants/${currentTenant}/invoices/${invoiceId}`), {
-        status: "Voided",
-        voidReason: reason.trim(),
-        voidedAt: new Date().toISOString(),
-        voidAuthorizedBy: authorizedByName
-      });
-
-      if (erpState.invoices[invoiceId]) {
-        erpState.invoices[invoiceId].status = "Voided";
-        erpState.invoices[invoiceId].voidReason = reason.trim();
-        erpState.invoices[invoiceId].voidAuthorizedBy = authorizedByName;
-      }
-
-      if (inv.customerId && erpState.customers?.[inv.customerId]) {
-        const cust = erpState.customers[inv.customerId];
-        const pointsReversed = Math.max(0, parseFloat(cust.loyaltyPoints || 0) + (inv.loyaltyPointsRedeemed || 0) - (inv.loyaltyPointsEarned || 0));
-        const spendReversed = Math.max(0, parseFloat(cust.totalSpend || 0) - parseFloat(inv.netTotal || 0));
-        const visitsReversed = Math.max(0, parseInt(cust.totalVisits || 1) - 1);
-
-        await updateFn(dbRef(`tenants/${currentTenant}/customers/${inv.customerId}`), {
-          loyaltyPoints: pointsReversed,
-          totalSpend: Math.round(spendReversed * 100) / 100,
-          totalVisits: visitsReversed
+    // 1. Check if invoice is still in Local Hard-Disk Vault or Dexie
+    await refreshPendingLocalInvoicesCache();
+    const pendingVaultItem = (cachedPendingLocalInvoices || []).find(
+      x => (x.invoiceData || x).invoiceNumber === inv.invoiceNumber
+    );
+    
+    if (pendingVaultItem) {
+      const updatedInvData = { ...inv, ...voidFields };
+      if (window.electronAPI && window.electronAPI.vaultUpdateInvoice) {
+        await window.electronAPI.vaultUpdateInvoice({
+          tenantId: currentTenant,
+          invoiceNumber: inv.invoiceNumber,
+          patch: {
+            invoiceData: updatedInvData,
+            invoiceSynced: false,
+            stockDeductions: {},
+            customerUpdate: null
+          }
         });
-
-        if (erpState.customers[inv.customerId]) {
-          erpState.customers[inv.customerId].loyaltyPoints = pointsReversed;
-          erpState.customers[inv.customerId].totalSpend = Math.round(spendReversed * 100) / 100;
-          erpState.customers[inv.customerId].totalVisits = visitsReversed;
+      } else if (sharedOfflineDB && pendingVaultItem.id) {
+        await sharedOfflineDB.offlineInvoices.update(pendingVaultItem.id, {
+          invoiceData: updatedInvData,
+          invoiceSynced: false,
+          stockDeductions: {},
+          customerUpdate: null
+        });
+      }
+      await refreshPendingLocalInvoicesCache();
+    }
+    
+    // 2. Update Local Memory Immediately
+    if (erpState.invoices && erpState.invoices[invoiceId]) {
+      Object.assign(erpState.invoices[invoiceId], voidFields);
+    }
+    
+    // 3. Reverse Customer Points Locally & on Cloud (only if already synced to cloud)
+    if (inv.customerId && erpState.customers?.[inv.customerId]) {
+      const cust = erpState.customers[inv.customerId];
+      const pointsReversed = Math.max(0, Math.round((parseFloat(cust.loyaltyPoints || 0) + parseFloat(inv.loyaltyPointsRedeemed || 0) - parseFloat(inv.loyaltyPointsEarned || 0)) * 100) / 100);
+      const spendReversed = Math.max(0, Math.round((parseFloat(cust.totalSpend || 0) - parseFloat(inv.netTotal || 0)) * 100) / 100);
+      const visitsReversed = Math.max(0, parseInt(cust.totalVisits || 1) - 1);
+      
+      cust.loyaltyPoints = pointsReversed;
+      cust.totalSpend = spendReversed;
+      cust.totalVisits = visitsReversed;
+      
+      const needsCloudCustReverse = (!pendingVaultItem || pendingVaultItem.customerSynced) && navigator.onLine && dbRef && currentTenant;
+      if (needsCloudCustReverse) {
+        if (transactionFn) {
+          await transactionFn(dbRef(`tenants/${currentTenant}/customers/${inv.customerId}`), (currCust) => {
+            if (!currCust) return currCust;
+            return {
+              ...currCust,
+              loyaltyPoints: Math.max(0, Math.round((parseFloat(currCust.loyaltyPoints || 0) + parseFloat(inv.loyaltyPointsRedeemed || 0) - parseFloat(inv.loyaltyPointsEarned || 0)) * 100) / 100),
+              totalSpend: Math.max(0, Math.round((parseFloat(currCust.totalSpend || 0) - parseFloat(inv.netTotal || 0)) * 100) / 100),
+              totalVisits: Math.max(0, parseInt(currCust.totalVisits || 1) - 1)
+            };
+          }).catch(() => {});
+        } else if (updateFn) {
+          await updateFn(dbRef(`tenants/${currentTenant}/customers/${inv.customerId}`), {
+            loyaltyPoints: pointsReversed,
+            totalSpend: spendReversed,
+            totalVisits: visitsReversed
+          }).catch(() => {});
         }
       }
-
-      const isRecipeMode = (erpState.settings?.inventoryMode || "recipe") === "recipe";
-      if (isRecipeMode) {
-        for (const item of (inv.items || [])) {
-          const dish = erpState.dishes[item.dishId];
-          if (dish && dish.ingredients && Array.isArray(dish.ingredients)) {
-            for (const ing of dish.ingredients) {
-              const rawItem = erpState.rawItems[ing.rawId];
-              if (rawItem) {
-                const convertedQty = convertRecipeQtyToBaseUnit(rawItem.unit, ing.qty, ing.unit);
-                const totalRestock = convertedQty * (parseInt(item.qty) || 1);
-
+    }
+    
+    // 4. Restock Inventory Locally & on Cloud (only for ingredients already deducted on cloud)
+    const isRecipeMode = (erpState.settings?.inventoryMode || "recipe") === "recipe";
+    if (isRecipeMode) {
+      const syncedRawIds = pendingVaultItem ? (pendingVaultItem.syncedRawIds || []) : null;
+      for (const item of (inv.items || [])) {
+        const dish = erpState.dishes[item.dishId];
+        if (dish && dish.ingredients && Array.isArray(dish.ingredients)) {
+          for (const ing of dish.ingredients) {
+            const rawItem = erpState.rawItems[ing.rawId];
+            if (rawItem) {
+              const convertedQty = convertRecipeQtyToBaseUnit(rawItem.unit, ing.qty, ing.unit);
+              const totalRestock = convertedQty * (parseInt(item.qty) || 1);
+              
+              // Restock locally
+              rawItem.stock = parseFloat(((parseFloat(rawItem.stock || 0)) + totalRestock).toFixed(3));
+              
+              // Restock cloud only if it was already deducted on cloud
+              const wasDeductedOnCloud = !pendingVaultItem || (Array.isArray(syncedRawIds) && syncedRawIds.includes(ing.rawId));
+              if (wasDeductedOnCloud && navigator.onLine && dbRef && currentTenant) {
                 if (transactionFn) {
                   await transactionFn(dbRef(`tenants/${currentTenant}/rawItems/${ing.rawId}/stock`), (currentStock) => {
                     const prev = (currentStock === null || isNaN(currentStock)) ? 0 : parseFloat(currentStock);
                     return parseFloat((prev + totalRestock).toFixed(3));
-                  });
-                } else {
-                  const currentStock = parseFloat(erpState.rawItems[ing.rawId]?.stock || 0);
+                  }).catch(() => {});
+                } else if (updateFn) {
                   await updateFn(dbRef(`tenants/${currentTenant}/rawItems/${ing.rawId}`), {
-                    stock: parseFloat((currentStock + totalRestock).toFixed(3))
-                  });
+                    stock: rawItem.stock
+                  }).catch(() => {});
                 }
               }
             }
           }
         }
       }
-
-      const matchedCreditEntry = Object.entries(erpState.customerCredits || {}).find(([id, c]) => c.invoiceId === invoiceId || c.invoiceNumber === inv.invoiceNumber);
-      if (matchedCreditEntry) {
+    }
+    
+    // 5. Update Cloud Invoice & Credit Record if Online & Already Synced
+    if ((!pendingVaultItem || pendingVaultItem.invoiceSynced) && navigator.onLine && dbRef && updateFn && currentTenant) {
+      await updateFn(dbRef(`tenants/${currentTenant}/invoices/${invoiceId}`), voidFields);
+    }
+    
+    const matchedCreditEntry = Object.entries(erpState.customerCredits || {}).find(([id, c]) => c.invoiceId === invoiceId || c.invoiceNumber === inv.invoiceNumber);
+    if (matchedCreditEntry) {
+      erpState.customerCredits[matchedCreditEntry[0]].status = "Voided";
+      if (navigator.onLine && dbRef && updateFn && currentTenant) {
         await updateFn(dbRef(`tenants/${currentTenant}/customerCredits/${matchedCreditEntry[0]}`), {
           status: "Voided",
           voidReason: reason.trim()
-        });
-        if (erpState.customerCredits[matchedCreditEntry[0]]) {
-          erpState.customerCredits[matchedCreditEntry[0]].status = "Voided";
-        }
+        }).catch(() => {});
       }
-
-      showLiveToast("🚫 Bill Voided", `Invoice #${inv.invoiceNumber} (${authorizedByName} විසින්) සාර්ථකව අවලංගු කරන ලදී.`, "warning", "fa-ban");
-      renderInvoiceReportsList();
     }
+    
+    showLiveToast("🚫 Bill Voided", `Invoice #${inv.invoiceNumber} (${authorizedByName} විසින්) සාර්ථකව අවලංගු කරන ලදී.`, "warning", "fa-ban");
+    renderInvoiceReportsList();
   } catch (err) {
     showLiveToast("⚠️ දෝෂයකි", "බිල්පත Void කිරීමේදී දෝෂයක්: " + err.message, "warning", "fa-triangle-exclamation");
   }
 }
 
 export function reprintInvoice(id) {
-  const inv = erpState.invoices[id];
+  const inv = findInvoiceForVoid(id);
   if (inv && printThermalReceiptCallback) {
     printThermalReceiptCallback(inv);
   }
 }
 
 export function shareWhatsAppInvoice(id) {
-  const inv = erpState.invoices[id];
+  const inv = findInvoiceForVoid(id);
   const hotelName = currentTenantInfo?.hotelName || "Restaurant ERP";
   if (inv) {
     sendInvoiceViaWhatsApp(inv, hotelName);
@@ -1054,11 +1109,8 @@ export function renderItemWiseSalesSummary() {
   let totalSoldQty = 0;
   let totalSoldRevenue = 0;
 
-  Object.values(erpState.invoices || {}).forEach(inv => {
-    if (inv.status === "Voided") return;
-
-    const invTime = new Date(inv.createdAt || 0).getTime();
-    if (invTime < fromTime || invTime > toTime) return;
+  getFilteredInvoicesList(true).forEach(([, inv]) => {
+      if (inv.status === "Voided") return;
 
     if (inv.items && Array.isArray(inv.items)) {
       inv.items.forEach(i => {
@@ -1352,29 +1404,32 @@ export function exportCurrentReportToPDF() {
     });
 
   } else if (activeReportTabName === "serviceCharge") {
-    // 🛎️ PDF EXPORT FOR SERVICE CHARGE REPORT
-    const list = Object.values(erpState.invoices || {}).filter(inv => inv.status !== "Voided" && parseFloat(inv.scAmount || 0) > 0);
-    if (list.length === 0) {
-      showLiveToast("ℹ️ Export Notice", "Export කිරීමට Service Charge දත්ත නොමැත.", "info", "fa-circle-info");
-      return;
-    }
-
-    list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-
-    let totalPool = 0;
-    const rows = list.map(inv => {
-      const sc = parseFloat(inv.scAmount || 0);
-      totalPool += sc;
-      return [
-        inv.invoiceNumber,
-        new Date(inv.createdAt || Date.now()).toLocaleString(),
-        `Table ${inv.tableNo || 'N/A'}`,
-        inv.waiterName || "Unassigned",
-        parseFloat(inv.subtotal || 0).toFixed(2),
-        `${erpState.settings?.scRate || 10}%`,
-        sc.toFixed(2)
-      ];
-    });
+  // 🛎️ PDF EXPORT FOR SERVICE CHARGE REPORT (RESPECTS DATE FILTER & LOCAL DB)
+  const list = getFilteredInvoicesList(true)
+    .map(([, inv]) => inv)
+    .filter(inv => inv.status !== "Voided" && parseFloat(inv.scAmount || 0) > 0);
+  if (list.length === 0) {
+    showLiveToast("ℹ️ Export Notice", "Export කිරීමට Service Charge දත්ත නොමැත.", "info", "fa-circle-info");
+    return;
+  }
+  
+  list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+  
+  let totalPool = 0;
+  const rows = list.map(inv => {
+    const sc = parseFloat(inv.scAmount || 0);
+    totalPool += sc;
+    const netSale = Math.max(0, parseFloat(inv.subtotal || 0) - parseFloat(inv.discountAmount || 0) - parseFloat(inv.loyaltyDiscount || 0));
+    return [
+      inv.invoiceNumber,
+      new Date(inv.createdAt || Date.now()).toLocaleString(),
+      `Table ${inv.tableNo || 'N/A'}`,
+      inv.waiterName || "Unassigned",
+      netSale.toFixed(2),
+      `${erpState.settings?.scRate || 10}%`,
+      sc.toFixed(2)
+    ];
+  });
 
     generateReportPDF({
       reportTitle: "Dine-in Service Charge Distribution Report",
@@ -1534,17 +1589,20 @@ export function exportCurrentReportToCSV() {
     downloadCSVFile(csv, `Waiter_Sales_Performance_${dateStr}.csv`);
 
   } else if (activeReportTabName === "serviceCharge") {
-    // 🛎️ CSV : FOR SERVICE CHARGE REPORT
-    const list = Object.values(erpState.invoices || {}).filter(inv => inv.status !== "Voided" && parseFloat(inv.scAmount || 0) > 0);
-    if (list.length === 0) {
-      showLiveToast("ℹ️ Export Notice", "Export කිරීමට දත්ත නොමැත.", "info", "fa-circle-info");
-      return;
-    }
-    let csv = `Invoice Number,Date Time,Table No,Waiter,Subtotal (Rs.),SC Rate (%),Service Charge Amount (Rs.)\n`;
-    list.forEach(inv => {
-      csv += `"${inv.invoiceNumber}","${inv.createdAt}","${inv.tableNo || 'N/A'}","${inv.waiterName || 'Unassigned'}","${inv.subtotal}","${erpState.settings?.scRate || 10}","${inv.scAmount}"\n`;
-    });
-    downloadCSVFile(csv, `Service_Charge_Report_${dateStr}.csv`);
+  // 🛎️ CSV : FOR SERVICE CHARGE REPORT (RESPECTS DATE FILTER & LOCAL DB)
+  const list = getFilteredInvoicesList(true)
+    .map(([, inv]) => inv)
+    .filter(inv => inv.status !== "Voided" && parseFloat(inv.scAmount || 0) > 0);
+  if (list.length === 0) {
+    showLiveToast("ℹ️ Export Notice", "Export කිරීමට දත්ත නොමැත.", "info", "fa-circle-info");
+    return;
+  }
+  let csv = `Invoice Number,Date Time,Table No,Waiter,Net Dine-in Sales (Rs.),SC Rate (%),Service Charge Amount (Rs.)\n`;
+  list.forEach(inv => {
+    const netSale = Math.max(0, parseFloat(inv.subtotal || 0) - parseFloat(inv.discountAmount || 0) - parseFloat(inv.loyaltyDiscount || 0));
+    csv += `"${inv.invoiceNumber}","${inv.createdAt}","${inv.tableNo || 'N/A'}","${inv.waiterName || 'Unassigned'}","${netSale.toFixed(2)}","${erpState.settings?.scRate || 10}","${inv.scAmount}"\n`;
+  });
+  downloadCSVFile(csv, `Service_Charge_Report_${dateStr}.csv`);
 
   } else if (activeReportTabName === "items") {
     const rows = document.querySelectorAll("#repItemSalesTableBody tr");
@@ -1579,6 +1637,10 @@ export function exportCurrentReportToCSV() {
 export let currentZReportCalculatedData = null;
 
 export async function openDayEndModal() {
+    if (window.hasModulePermission && !window.hasModulePermission("dayEnd")) {
+      showLiveToast("🚫 අවසර නැත", "Day-End (Z-Report) විවෘත කිරීමට ඔබට අවසර නැත.", "warning", "fa-lock");
+      return;
+    }
     // 🚫 STRICT RULE: Block Day-End Z-Report if ANY unsynced invoice exists in Local DB!
     const pendingLocalList = await refreshPendingLocalInvoicesCache();
     if (pendingLocalList && pendingLocalList.length > 0) {
@@ -1588,19 +1650,34 @@ export async function openDayEndModal() {
         warnTxt.innerHTML = `Local Database එකේ Firebase වෙත Sync නොවුණු බිල් <b>${pendingLocalList.length} ක්</b> (Rs. ${pendingSum.toFixed(2)}) ඇත!<br><br>Day-End (Z-Report) දැමීමට පෙර කරුණාකර Internet සම්බන්ධ කර එම බිල් සියල්ල Cloud වෙත Sync කරන්න.`;
       }
       document.getElementById("dayEndPendingWarningModal")?.classList.remove("hidden");
-      return;
-    }
-    
-    const now = new Date();
+return;
+}
+
+// ⚠️ Check if any open tables have printed Guest Bills awaiting Cash/Card settlement
+const unsettledGuestBills = Object.values(erpState.activeBills || {}).filter(
+  b => b.guestBillPrinted && b.cart && b.cart.length > 0
+);
+const guestBanner = document.getElementById("dayEndUnsettledGuestBanner");
+const guestText = document.getElementById("dayEndUnsettledGuestText");
+if (unsettledGuestBills.length > 0) {
+  const tblNames = unsettledGuestBills.map(b => b.tableNo ? `Table ${b.tableNo}` : b.name).join(", ");
+  if (guestBanner) guestBanner.classList.remove("hidden");
+  if (guestText) guestText.innerText = `අවධානයට: Guest Bill දී තවම Payment Settle නොකළ මේස (${tblNames}) ඇත! කරුණාකර Day-End දැමීමට පෙර ඒවා Settle කරන්න.`;
+} else if (guestBanner) {
+  guestBanner.classList.add("hidden");
+}
+
+const now = new Date();
     const todayLocalStr = getLocalDateString(now);
     
     let shiftStartTimeMs;
-    if (now.getHours() < 5) {
-      shiftStartTimeMs = now.getTime() - (24 * 60 * 60 * 1000);
-    } else {
-      const todayMorning = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 5, 0, 0);
-      shiftStartTimeMs = todayMorning.getTime();
-    }
+if (now.getHours() < 5) {
+  const yesterdayMorning = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 5, 0, 0);
+  shiftStartTimeMs = yesterdayMorning.getTime();
+} else {
+  const todayMorning = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 5, 0, 0);
+  shiftStartTimeMs = todayMorning.getTime();
+}
     
     const pastReports = Object.values(erpState.dayEndReports || {});
     if (pastReports.length > 0) {
@@ -1640,14 +1717,14 @@ export async function openDayEndModal() {
     }
 
   let openingFloat = 0;
-  Object.values(erpState.pettyCash || {}).forEach(p => {
-    if (p.category === "Main Cash Drawer Top-up" && p.type === "in") {
-      const floatTime = new Date(p.timestamp).getTime();
-      if (floatTime >= shiftStartTimeMs) {
-        openingFloat += parseFloat(p.amount || 0);
-      }
+Object.values(erpState.pettyCash || {}).forEach(p => {
+  if (p && (p.isDrawerFloat === true || p.category === "Main Cash Drawer Top-up") && p.type === "in") {
+    const floatTime = new Date(p.timestamp).getTime();
+    if (floatTime >= shiftStartTimeMs) {
+      openingFloat += parseFloat(p.amount || 0);
     }
-  });
+  }
+});
 
   let grossSales = 0;
   let totalBillDiscounts = 0;
@@ -1745,22 +1822,23 @@ export async function openDayEndModal() {
   });
 
   let shiftPettyIn = 0;
-  let shiftPettyOut = 0;
-  let totalLifetimeIn = 0;
-  let totalLifetimeOut = 0;
+let shiftPettyOut = 0;
+let totalLifetimeIn = 0;
+let totalLifetimeOut = 0;
 
-  Object.values(erpState.pettyCash || {}).forEach(p => {
-    const amt = parseFloat(p.amount || 0);
-    const pTime = new Date(p.timestamp || 0).getTime();
-
-    if (p.type === "in") totalLifetimeIn += amt;
-    else totalLifetimeOut += amt;
-
-    if (pTime >= shiftStartTimeMs) {
-      if (p.type === "in") shiftPettyIn += amt;
-      else shiftPettyOut += amt;
-    }
-  });
+Object.values(erpState.pettyCash || {}).forEach(p => {
+  if (!p || p.isDrawerFloat === true || p.category === "Main Cash Drawer Top-up") return;
+  const amt = parseFloat(p.amount || 0);
+  const pTime = new Date(p.timestamp || 0).getTime();
+  
+  if (p.type === "in") totalLifetimeIn += amt;
+  else totalLifetimeOut += amt;
+  
+  if (pTime >= shiftStartTimeMs) {
+    if (p.type === "in") shiftPettyIn += amt;
+    else shiftPettyOut += amt;
+  }
+});
 
   const pettyNetBalance = Math.round((totalLifetimeIn - totalLifetimeOut) * 100) / 100;
   const expectedDrawerCash = Math.round((cashSales + openingFloat) * 100) / 100;
@@ -2248,17 +2326,22 @@ function renderAdvancedThermalZReport(z) {
 
 // 6. SHIFT HANDOVER (X-REPORT - BUG #12 FIXED: MIDNIGHT SHIFT COMPLIANT)
 export function openShiftHandoverModal() {
+  if (window.hasModulePermission && !window.hasModulePermission("shiftHandover")) {
+    showLiveToast("🚫 අවසර නැත", "Shift Handover (X-Report) විවෘත කිරීමට ඔබට අවසර නැත.", "warning", "fa-lock");
+    return;
+  }
   document.getElementById("shiftHandoverForm")?.reset();
   const now = new Date();
 
-  // 🛡️ REPAIRED: Compute shift start timestamp accurately (past midnight compliant)
-  let shiftStartTimeMs;
-  if (now.getHours() < 5) {
-    shiftStartTimeMs = now.getTime() - (24 * 60 * 60 * 1000);
-  } else {
-    const todayMorning = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 5, 0, 0);
-    shiftStartTimeMs = todayMorning.getTime();
-  }
+ // 🛡️ REPAIRED: Compute shift start timestamp accurately (past midnight compliant)
+let shiftStartTimeMs;
+if (now.getHours() < 5) {
+  const yesterdayMorning = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 5, 0, 0);
+  shiftStartTimeMs = yesterdayMorning.getTime();
+} else {
+  const todayMorning = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 5, 0, 0);
+  shiftStartTimeMs = todayMorning.getTime();
+}
 
   const pastReports = Object.values(erpState.dayEndReports || {});
   if (pastReports.length > 0) {
@@ -2276,25 +2359,35 @@ export function openShiftHandoverModal() {
   }
 
   let openingFloat = 0;
-  Object.values(erpState.pettyCash || {}).forEach(p => {
-    if (p.category === "Main Cash Drawer Top-up" && p.type === "in") {
-      const floatTime = new Date(p.timestamp).getTime();
-      if (floatTime >= shiftStartTimeMs) {
-        openingFloat += parseFloat(p.amount || 0);
-      }
+Object.values(erpState.pettyCash || {}).forEach(p => {
+  if (p && (p.isDrawerFloat === true || p.category === "Main Cash Drawer Top-up") && p.type === "in") {
+    const floatTime = new Date(p.timestamp).getTime();
+    if (floatTime >= shiftStartTimeMs) {
+      openingFloat += parseFloat(p.amount || 0);
     }
-  });
+  }
+});
 
   let cashSales = 0;
-  Object.values(erpState.invoices || {}).forEach(inv => {
-    if (inv.status === "Voided") return;
-    const invTime = new Date(inv.createdAt || 0).getTime();
-    if (invTime >= shiftStartTimeMs) {
-      const p = inv.payment || { method: "cash" };
-      if (p.method === "cash") cashSales += parseFloat(inv.netTotal || 0);
-      else if (p.method === "split") cashSales += parseFloat(p.splitCash || 0);
-    }
-  });
+const handoverInvMap = new Map();
+Object.values(erpState.invoices || {}).forEach(inv => {
+  if (inv && inv.invoiceNumber) handoverInvMap.set(inv.invoiceNumber, inv);
+});
+(cachedPendingLocalInvoices || []).forEach(item => {
+  const inv = item.invoiceData || item;
+  if (inv && inv.invoiceNumber && !handoverInvMap.has(inv.invoiceNumber)) {
+    handoverInvMap.set(inv.invoiceNumber, inv);
+  }
+});
+handoverInvMap.forEach(inv => {
+  if (inv.status === "Voided") return;
+  const invTime = new Date(inv.createdAt || 0).getTime();
+  if (invTime >= shiftStartTimeMs) {
+    const p = inv.payment || { method: "cash" };
+    if (p.method === "cash") cashSales += parseFloat(inv.netTotal || 0);
+    else if (p.method === "split") cashSales += parseFloat(p.splitCash || 0);
+  }
+});
 
   const expectedCash = openingFloat + cashSales;
   const expVal = document.getElementById("handoverExpectedCashVal");
