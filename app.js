@@ -524,15 +524,25 @@ function updateDeviceTerminalBadgeUI() {
   }
 }
 
-// 🔒 SECONDARY AUTH ENGINE (WRITES VIA AUTHENTICATED OWNER SESSION)
+// 🔒 SECONDARY AUTH ENGINE (WRITES VIA AUTHENTICATED OWNER SESSION + SELF-HEALING VERIFY)
 async function createStaffAuthAccount(email, password, role, staffName, tenantId, permissions = null) {
   const tempAppName = "SecondaryAuthApp_" + Date.now() + "_" + Math.random().toString(36).substring(7);
   const tempApp = initializeApp(firebaseConfig, tempAppName);
   const tempAuth = getAuth(tempApp);
   
   try {
-    const cred = await createUserWithEmailAndPassword(tempAuth, email, password);
-    const subUser = cred.user;
+    let subUser = null;
+    try {
+      const cred = await createUserWithEmailAndPassword(tempAuth, email, password);
+      subUser = cred.user;
+    } catch (authErr) {
+      if (authErr.code === "auth/email-already-in-use") {
+        const existCred = await signInWithEmailAndPassword(tempAuth, email, password);
+        subUser = existCred.user;
+      } else {
+        throw authErr;
+      }
+    }
     
     await signOut(tempAuth);
     
@@ -545,9 +555,16 @@ async function createStaffAuthAccount(email, password, role, staffName, tenantId
       createdAt: new Date().toISOString()
     });
     
+    const verifySnap = await get(ref(dbInstance, `users/${subUser.uid}`));
+    if (!verifySnap.exists()) {
+      throw new Error("Database users node write verification failed!");
+    }
+    
     return subUser.uid;
   } catch (err) {
-    throw new Error(err.message || "Failed to create staff login");
+    const wrapped = new Error(err.message || "Failed to create staff login");
+    wrapped.code = err.code || "";
+    throw wrapped;
   } finally {
     try { await deleteApp(tempApp); } catch (e) {}
   }
