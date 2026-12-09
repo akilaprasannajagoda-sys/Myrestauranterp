@@ -15,17 +15,30 @@ let pushFn = null;
 let updateFn = null;
 let removeFn = null;
 let createAuthUserFn = null;
+let fbQuery = null;
 let wakeLockSentinel = null;
+
+let lastFetchedAttRangeKey = "";
+let isFetchingAttRange = false;
+let lastFetchedPayrollMonth = "";
+let isFetchingPayrollMonth = false;
+
+function getPayrollStreamStartDate() {
+  const d = new Date();
+  d.setDate(d.getDate() - 45);
+  return getLocalDateString(d);
+}
 
 // Stores current active payslip payload for instant 80mm thermal reprint
 export let activePayslipData = null;
 
-export function initPayrollContext(dbRefInstance, pushMethod, updateMethod, removeMethod, authUserMethod = null) {
+export function initPayrollContext(dbRefInstance, pushMethod, updateMethod, removeMethod, authUserMethod = null, fbQueryTools = null) {
   dbRef = dbRefInstance;
   pushFn = pushMethod;
   updateFn = updateMethod;
   removeFn = removeMethod;
   createAuthUserFn = authUserMethod;
+  fbQuery = fbQueryTools;
 }
 
 // 1. SCREEN WAKE LOCK ENGINE
@@ -110,28 +123,100 @@ export function captureInstantCameraSnapshot() {
   const canvasEl = document.getElementById("kioskSnapshotCanvas");
   if (!videoEl || !canvasEl || !videoEl.videoWidth || !videoEl.srcObject) return "";
   
-  try {
-    canvasEl.width = 36;
-    canvasEl.height = 28;
-    const ctx = canvasEl.getContext("2d");
-    ctx.drawImage(videoEl, 0, 0, 36, 28);
-    return canvasEl.toDataURL("image/jpeg", 0.15);
-  } catch (e) {
+ try {
+  canvasEl.width = 120;
+  canvasEl.height = 90;
+  const ctx = canvasEl.getContext("2d");
+  ctx.drawImage(videoEl, 0, 0, 120, 90);
+  return canvasEl.toDataURL("image/jpeg", 0.45);
+} catch (e) {
     return "";
   }
+}
+
+let isSyncingAttendance = false;
+
+async function saveAttendanceCheckInOfflineSafe(newRecord) {
+  const tempKey = "offline_att_" + Date.now();
+  if (window.electronAPI && window.electronAPI.vaultAddAttendance) {
+    await window.electronAPI.vaultAddAttendance({
+      id: tempKey,
+      tenantId: currentTenant,
+      action: "create",
+      record: newRecord
+    });
+  } else if (sharedOfflineDB) {
+    await sharedOfflineDB.offlineAttendance.add({
+      ...newRecord,
+      tenantId: currentTenant,
+      offlineId: tempKey,
+      action: "create",
+      synced: 0
+    });
+  }
+  if (!erpState.attendance) erpState.attendance = {};
+  erpState.attendance[tempKey] = newRecord;
+  if (window.renderPendingOfflineBillsTable) window.renderPendingOfflineBillsTable();
+  showLiveToast("⚠️ Check-In Saved Offline", `${newRecord.employeeName} පැමිණීම Offline සුරැකිණි. Internet ලැබුණු පසු Cloud Sync වේ.`, "warning", "fa-floppy-disk");
+}
+
+async function saveAttendanceCheckOutOfflineSafe(existingAttKey, attRec, updateData) {
+  const mergedRecord = { ...attRec, ...updateData };
+  if (existingAttKey.startsWith("offline_att_")) {
+    if (window.electronAPI && window.electronAPI.vaultAddAttendance) {
+      await window.electronAPI.vaultAddAttendance({
+        id: existingAttKey,
+        tenantId: currentTenant,
+        action: "create",
+        record: mergedRecord
+      });
+    } else if (sharedOfflineDB) {
+      const allOff = await sharedOfflineDB.offlineAttendance.where("synced").equals(0).toArray();
+      const offRec = allOff.find(r => r.offlineId === existingAttKey && (!r.tenantId || r.tenantId === currentTenant));
+      if (offRec) {
+        await sharedOfflineDB.offlineAttendance.update(offRec.id, { ...updateData });
+      }
+    }
+  } else {
+    // Online Check-In -> Offline Check-Out: Save as UPDATE action (NEVER duplicates!)
+    if (window.electronAPI && window.electronAPI.vaultAddAttendance) {
+      await window.electronAPI.vaultAddAttendance({
+        id: existingAttKey,
+        tenantId: currentTenant,
+        action: "update",
+        targetAttKey: existingAttKey,
+        updateData: updateData
+      });
+    } else if (sharedOfflineDB) {
+      await sharedOfflineDB.offlineAttendance.add({
+        tenantId: currentTenant,
+        offlineId: existingAttKey,
+        action: "update",
+        targetAttKey: existingAttKey,
+        updateData: updateData,
+        date: attRec.date,
+        synced: 0
+      });
+    }
+  }
+  if (erpState.attendance && erpState.attendance[existingAttKey]) {
+    Object.assign(erpState.attendance[existingAttKey], updateData);
+  }
+  if (window.renderPendingOfflineBillsTable) window.renderPendingOfflineBillsTable();
+  showLiveToast("⚠️ Check-Out Saved Offline", `${attRec.employeeName} පිටවීම Offline සුරැකිණි.`, "warning", "fa-floppy-disk");
 }
 
 // 🔒 ROBUST ATTENDANCE ENGINE
 export async function submitKioskAttendance(mode) {
   const pinInput = document.getElementById("kioskPinInput");
   const enteredPin = (pinInput?.value || "").trim();
-
+  
   if (!enteredPin) {
     showLiveToast("⚠️ අඩුපාඩුවක්", "කරුණාකර ඔබගේ PIN අංකය ඇතුළත් කරන්න.", "warning", "fa-key");
     pinInput?.focus();
     return;
   }
-
+  
   let matchedEmpEntry = null;
   for (const entry of Object.entries(erpState.employees || {})) {
     const [id, emp] = entry;
@@ -141,7 +226,7 @@ export async function submitKioskAttendance(mode) {
       break;
     }
   }
-
+  
   if (!matchedEmpEntry) {
     showLiveToast("❌ වැරදි PIN අංකයක්", "PIN අංකය වැරදිය. කරුණාකර නැවත උත්සාහ කරන්න.", "warning", "fa-lock");
     if (pinInput) {
@@ -150,14 +235,14 @@ export async function submitKioskAttendance(mode) {
     }
     return;
   }
-
+  
   const [empKey, emp] = matchedEmpEntry;
   const snapshotDataUrl = captureInstantCameraSnapshot();
   const now = new Date();
   const dateStr = getLocalDateString(now);
   const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const stdShift = parseFloat(erpState.settings?.shiftHours || 8.0);
-
+  
   const openAttendanceEntries = Object.entries(erpState.attendance || {}).filter(([k, a]) => {
     if (a.employeeId !== empKey && a.empId !== emp.empId) return false;
     if (a.status !== "Present" || a.outTime) return false;
@@ -166,10 +251,11 @@ export async function submitKioskAttendance(mode) {
     const hoursElapsed = (now.getTime() - inTimeMs) / (1000 * 60 * 60);
     return hoursElapsed <= 36;
   });
-
+  
   openAttendanceEntries.sort((a, b) => new Date(b[1].inTimestamp || b[1].createdAt).getTime() - new Date(a[1].inTimestamp || a[1].createdAt).getTime());
   const activeOpenRecord = openAttendanceEntries.length > 0 ? openAttendanceEntries[0] : null;
-
+  const canCloudWrite = !!(navigator.onLine && window.authInstance?.currentUser && dbRef && pushFn && currentTenant);
+  
   try {
     if (mode === "in") {
       if (activeOpenRecord) {
@@ -177,7 +263,7 @@ export async function submitKioskAttendance(mode) {
         if (pinInput) pinInput.value = "";
         return;
       }
-
+      
       const newRecord = {
         employeeId: empKey,
         empId: emp.empId || "EMP",
@@ -194,33 +280,36 @@ export async function submitKioskAttendance(mode) {
         status: "Present",
         createdAt: now.toISOString()
       };
-
-      if (navigator.onLine && dbRef && pushFn && currentTenant) {
-        const attRef = await pushFn(dbRef(`tenants/${currentTenant}/attendance`), newRecord);
-        if (!erpState.attendance) erpState.attendance = {};
-        erpState.attendance[attRef.key] = newRecord;
-        showLiveToast("🟢 Check-In Successful", `${emp.name} (${emp.role}) පැමිණීම සටහන් විය.`, "success", "fa-circle-check");
-      } else if (sharedOfflineDB) {
-        const tempKey = "offline_att_" + Date.now();
-        await sharedOfflineDB.offlineAttendance.add({ ...newRecord, synced: 0, offlineId: tempKey });
-        if (!erpState.attendance) erpState.attendance = {};
-        erpState.attendance[tempKey] = newRecord;
-        showLiveToast("⚠️ Check-In Saved Offline", `${emp.name} පැමිණීම Offline සුරැකිණි. Internet ලැබුණු පසු Cloud Sync වේ.`, "warning", "fa-floppy-disk");
+      
+      if (canCloudWrite) {
+        try {
+          const attRef = await Promise.race([
+            pushFn(dbRef(`tenants/${currentTenant}/attendance`), newRecord),
+            new Promise((_, rej) => setTimeout(() => rej(new Error("Timeout")), 4000))
+          ]);
+          if (!erpState.attendance) erpState.attendance = {};
+          erpState.attendance[attRef.key] = newRecord;
+          showLiveToast("🟢 Check-In Successful", `${emp.name} (${emp.role}) පැමිණීම සටහන් විය.`, "success", "fa-circle-check");
+        } catch (cloudErr) {
+          await saveAttendanceCheckInOfflineSafe(newRecord);
+        }
+      } else {
+        await saveAttendanceCheckInOfflineSafe(newRecord);
       }
-
+      
     } else {
       if (!activeOpenRecord) {
         showLiveToast("⚠️ සක්‍රීය Check-In එකක් නැත", `${emp.name} සක්‍රීය Check-In එකක් හමු නොවීය. කරුණාකර පළමුව Check-In වන්න.`, "warning", "fa-circle-exclamation");
         if (pinInput) pinInput.value = "";
         return;
       }
-
+      
       const [existingAttKey, attRec] = activeOpenRecord;
       const inMs = new Date(attRec.inTimestamp || (attRec.date + " " + attRec.inTime)).getTime();
       const outMs = now.getTime();
       const workedHours = Math.max(0, (outMs - inMs) / (1000 * 60 * 60));
       const otHours = Math.max(0, workedHours - stdShift);
-
+      
       const updateData = {
         outTime: timeStr,
         outTimestamp: now.toISOString(),
@@ -230,33 +319,25 @@ export async function submitKioskAttendance(mode) {
         otHours: parseFloat(otHours.toFixed(2)),
         status: "Completed"
       };
-
-      if (navigator.onLine && dbRef && updateFn && currentTenant) {
-        await updateFn(dbRef(`tenants/${currentTenant}/attendance/${existingAttKey}`), updateData);
-        if (erpState.attendance && erpState.attendance[existingAttKey]) {
-          Object.assign(erpState.attendance[existingAttKey], updateData);
-        }
-        showLiveToast("🔴 Check-Out Successful", `${emp.name} පිටවීම සටහන් විය. (${workedHours.toFixed(1)} hrs worked)`, "success", "fa-door-open");
-      } else if (sharedOfflineDB) {
-        if (existingAttKey.startsWith("offline_att_")) {
-          const offRec = await sharedOfflineDB.offlineAttendance.where("offlineId").equals(existingAttKey).first();
-          if (offRec) {
-            await sharedOfflineDB.offlineAttendance.update(offRec.id, { ...updateData });
+      
+      if (canCloudWrite && !existingAttKey.startsWith("offline_att_") && updateFn) {
+        try {
+          await Promise.race([
+            updateFn(dbRef(`tenants/${currentTenant}/attendance/${existingAttKey}`), updateData),
+            new Promise((_, rej) => setTimeout(() => rej(new Error("Timeout")), 4000))
+          ]);
+          if (erpState.attendance && erpState.attendance[existingAttKey]) {
+            Object.assign(erpState.attendance[existingAttKey], updateData);
           }
-        } else {
-          await sharedOfflineDB.offlineAttendance.add({
-            ...attRec,
-            ...updateData,
-            synced: 0
-          });
+          showLiveToast("🔴 Check-Out Successful", `${emp.name} පිටවීම සටහන් විය. (${workedHours.toFixed(1)} hrs worked)`, "success", "fa-door-open");
+        } catch (cloudErr) {
+          await saveAttendanceCheckOutOfflineSafe(existingAttKey, attRec, updateData);
         }
-        if (erpState.attendance && erpState.attendance[existingAttKey]) {
-          Object.assign(erpState.attendance[existingAttKey], updateData);
-        }
-        showLiveToast("⚠️ Check-Out Saved Offline", `${emp.name} පිටවීම Offline සුරැකිණි.`, "warning", "fa-floppy-disk");
+      } else {
+        await saveAttendanceCheckOutOfflineSafe(existingAttKey, attRec, updateData);
       }
     }
-
+    
     todayLiveScans.unshift({
       snapshot: snapshotDataUrl,
       time: timeStr,
@@ -265,11 +346,11 @@ export async function submitKioskAttendance(mode) {
       role: emp.role || 'Staff',
       type: mode === 'in' ? '🟢 Check-In' : '🔴 Check-Out'
     });
-
+    
     if (todayLiveScans.length > 50) {
       todayLiveScans.pop();
     }
-
+    
     renderTodayLiveScansTable();
     if (pinInput) pinInput.value = "";
   } catch (err) {
@@ -278,18 +359,58 @@ export async function submitKioskAttendance(mode) {
 }
 
 export async function syncOfflineAttendanceToCloud() {
-  if (!navigator.onLine || !sharedOfflineDB || !dbRef || !pushFn || !currentTenant) return;
+  if (isSyncingAttendance) return;
+  if (!navigator.onLine || !window.authInstance?.currentUser || !dbRef || !pushFn || !currentTenant) return;
+  isSyncingAttendance = true;
   try {
-    const unsynced = await sharedOfflineDB.offlineAttendance.where("synced").equals(0).toArray();
-    for (const rec of unsynced) {
-      const cleanRec = { ...rec };
-      delete cleanRec.id;
-      delete cleanRec.synced;
-      delete cleanRec.offlineId;
-      await pushFn(dbRef(`tenants/${currentTenant}/attendance`), cleanRec);
-      await sharedOfflineDB.offlineAttendance.delete(rec.id);
+    // 1. Electron Hard-Disk Vault
+    if (window.electronAPI && window.electronAPI.vaultGetAttendance) {
+      const vaultList = await window.electronAPI.vaultGetAttendance(currentTenant);
+      for (const item of vaultList) {
+        try {
+          if (item.action === "update" && item.targetAttKey && updateFn) {
+            await updateFn(dbRef(`tenants/${currentTenant}/attendance/${item.targetAttKey}`), item.updateData);
+          } else if (item.record) {
+            await pushFn(dbRef(`tenants/${currentTenant}/attendance`), item.record);
+            if (erpState.attendance && item.id) delete erpState.attendance[item.id];
+          }
+          await window.electronAPI.vaultRemoveAttendance({ tenantId: currentTenant, id: item.id });
+        } catch (err) {}
+      }
     }
-  } catch (e) {}
+    
+    // 2. Dexie Browser / Mobile Storage (Strictly Tenant Isolated + Update Support)
+    if (sharedOfflineDB) {
+      const unsynced = await sharedOfflineDB.offlineAttendance.where("synced").equals(0).toArray();
+      for (const rec of unsynced) {
+        if (rec.tenantId && rec.tenantId !== currentTenant) continue;
+        try {
+          if (rec.action === "update" && rec.targetAttKey && updateFn) {
+            await updateFn(dbRef(`tenants/${currentTenant}/attendance/${rec.targetAttKey}`), rec.updateData);
+          } else {
+            const cleanRec = { ...rec };
+            const offKey = cleanRec.offlineId;
+            delete cleanRec.id;
+            delete cleanRec.synced;
+            delete cleanRec.offlineId;
+            delete cleanRec.tenantId;
+            delete cleanRec.action;
+            delete cleanRec.targetAttKey;
+            delete cleanRec.updateData;
+            await pushFn(dbRef(`tenants/${currentTenant}/attendance`), cleanRec);
+            if (erpState.attendance && offKey) delete erpState.attendance[offKey];
+          }
+          await sharedOfflineDB.offlineAttendance.delete(rec.id);
+        } catch (err) {}
+      }
+    }
+    
+    renderAttendanceLogsTable();
+    renderMonthlyPayrollSheet();
+    if (window.renderPendingOfflineBillsTable) window.renderPendingOfflineBillsTable();
+  } catch (e) {} finally {
+    isSyncingAttendance = false;
+  }
 }
 window.addEventListener("online", syncOfflineAttendanceToCloud);
 
@@ -426,8 +547,12 @@ export function closeEmployeeModal() {
 }
 
 export async function handleEmployeeSubmit(e) {
-  e.preventDefault();
-  const editId = document.getElementById("editEmployeeId")?.value;
+    e.preventDefault();
+    if (window.hasModulePermission && !window.hasModulePermission("employees")) {
+      showLiveToast("🚫 අවසර නැත", "සේවක විස්තර වෙනස් කිරීමට අවසර ඇත්තේ Owner හට පමණි.", "warning", "fa-lock");
+      return;
+    }
+    const editId = document.getElementById("editEmployeeId")?.value;
   const rawPin = document.getElementById("empPasswordInput")?.value.trim() || "";
   const nameIn = document.getElementById("empNameInput");
 
@@ -574,16 +699,20 @@ export function openStaffLoginModal(empId) {
 
   if (roleSelect) roleSelect.value = emp.systemRole || defRole;
   if (emailInput) {
-    emailInput.value = emp.loginEmail || "";
-    emailInput.disabled = hasLogin;
-  }
-  if (passInput) passInput.value = "";
+  emailInput.value = emp.loginEmail || "";
+  emailInput.disabled = hasLogin;
+}
+if (passInput) {
+  passInput.value = "";
+  passInput.disabled = hasLogin;
+  passInput.placeholder = hasLogin ? "Active (Protected in Firebase Auth)" : "******";
+}
 
-  if (passHelp) {
-    passHelp.innerText = hasLogin 
-      ? "මුරපදය වෙනස් කිරීමට අවශ්‍ය නම් පමණක් නව Password එකක් ඇතුළත් කරන්න (නැතහොත් හිස්ව තබන්න)." 
-      : "අවම වශයෙන් ඉලක්කම් 6ක මුරපදයක් (Password) ඇතුළත් කරන්න.";
-  }
+if (passHelp) {
+  passHelp.innerText = hasLogin ?
+    "මෙම සේවක ගිණුම දැනටමත් සක්‍රීයයි. Password අමතක නම් Firebase Console මඟින් Reset කළ හැක." :
+    "අවම වශයෙන් ඉලක්කම් 6ක මුරපදයක් (Password) ඇතුළත් කරන්න.";
+}
 
   if (emp.permissions && typeof emp.permissions === "object") {
     systemModulesList.forEach(m => {
@@ -603,8 +732,12 @@ export function closeStaffLoginModal() {
 }
 
 export async function handleStaffLoginSubmit(e) {
-  if (e) e.preventDefault();
-  const empId = document.getElementById("staffLoginEmpKey")?.value;
+    if (e) e.preventDefault();
+    if (window.hasModulePermission && !window.hasModulePermission("employees")) {
+      showLiveToast("🚫 අවසර නැත", "Staff Login සෑදීමට අවසර ඇත්තේ Owner හට පමණි.", "warning", "fa-lock");
+      return;
+    }
+    const empId = document.getElementById("staffLoginEmpKey")?.value;
   const sysRole = document.getElementById("staffLoginRoleSelect")?.value || "cashier";
   const email = document.getElementById("staffLoginEmail")?.value.trim() || "";
   const password = document.getElementById("staffLoginPassword")?.value || "";
@@ -769,15 +902,42 @@ export function renderEmployeesTable() {
 }
 
 export async function deleteEmployee(id) {
-  if (confirm("මෙම සේවකයා ඉවත් කිරීමට අවශ්‍යද?")) {
+  if (window.hasModulePermission && !window.hasModulePermission("employees")) {
+    showLiveToast("🚫 අවසර නැත", "සේවකයින් ඉවත් කිරීමට අවසර ඇත්තේ Owner හට පමණි.", "warning", "fa-lock");
+    return;
+  }
+  const emp = erpState.employees?.[id];
+  if (!emp) return;
+  
+  if (confirm(`"${emp.name}" සේවකයා ඉවත් කර ඔහුගේ සියලුම පද්ධති පිවිසුම් (Cloud Login & Offline PIN) අවලංගු කිරීමට අවශ්‍යද?`)) {
     if (dbRef && removeFn && currentTenant) {
-      await removeFn(dbRef(`tenants/${currentTenant}/employees/${id}`));
-      if (erpState.employees) delete erpState.employees[id];
       try {
-        localStorage.setItem("cached_erp_employees", JSON.stringify(erpState.employees));
-      } catch (e) {}
-      showLiveToast("🗑️ Employee Removed", "සේවකයා සාර්ථකව ඉවත් කරන ලදී.", "warning", "fa-trash");
-      renderEmployeesTable();
+        // 1. Immediately revoke Cloud Login access in users node
+        if (emp.authUid && updateFn) {
+          await updateFn(dbRef(`users/${emp.authUid}`), {
+            revoked: true,
+            role: "revoked",
+            permissions: null,
+            revokedAt: new Date().toISOString()
+          }).catch(() => {});
+        }
+        
+        // 2. Delete employee record
+        await removeFn(dbRef(`tenants/${currentTenant}/employees/${id}`));
+        if (erpState.employees) delete erpState.employees[id];
+        
+        try {
+          localStorage.setItem("cached_erp_employees", JSON.stringify(erpState.employees));
+        } catch (e) {}
+        if (window.electronAPI && window.electronAPI.vaultSaveSnapshot) {
+          window.electronAPI.vaultSaveSnapshot({ tenantId: currentTenant, nodeKey: "employees", data: erpState.employees });
+        }
+        
+        showLiveToast("🗑️ Employee Removed & Revoked", `${emp.name} ඉවත් කර පද්ධති පිවිසුම් අවලංගු කරන ලදී.`, "warning", "fa-trash");
+        renderEmployeesTable();
+      } catch (err) {
+        showLiveToast("⚠️ අසාර්ථකයි", "සේවකයා ඉවත් කිරීමේදී දෝෂයක්: " + err.message, "warning", "fa-lock");
+      }
     }
   }
 }
@@ -826,10 +986,36 @@ export function populateAttendanceEmployeeFilter() {
 export function renderAttendanceLogsTable() {
   const tbody = document.getElementById("attendanceLogsTableBody");
   if (!tbody) return;
-
+  
   const fromVal = document.getElementById("attFilterFromDate")?.value;
   const toVal = document.getElementById("attFilterToDate")?.value;
   const empVal = document.getElementById("attFilterEmpSelect")?.value || "ALL";
+  
+  const streamStart = getPayrollStreamStartDate();
+  const attRangeKey = `${fromVal || 'ALL'}_${toVal || 'ALL'}`;
+  const needsHistoricalAtt = (!fromVal || fromVal < streamStart);
+  
+  if (needsHistoricalAtt && attRangeKey !== lastFetchedAttRangeKey && !isFetchingAttRange && fbQuery && dbRef && currentTenant && navigator.onLine) {
+    lastFetchedAttRangeKey = attRangeKey;
+    isFetchingAttRange = true;
+    const attRef = dbRef(`tenants/${currentTenant}/attendance`);
+    const q = (fromVal && toVal) ?
+      fbQuery.query(attRef, fbQuery.orderByChild("date"), fbQuery.startAt(fromVal), fbQuery.endAt(toVal)) :
+      fromVal ?
+      fbQuery.query(attRef, fbQuery.orderByChild("date"), fbQuery.startAt(fromVal)) :
+      fbQuery.query(attRef, fbQuery.limitToLast(500));
+    
+    fbQuery.get(q).then((snap) => {
+  if (snap.exists()) {
+    if (!erpState.attendance) erpState.attendance = {};
+    Object.assign(erpState.attendance, snap.val());
+  }
+}).catch(() => {
+  lastFetchedAttRangeKey = "";
+}).finally(() => {
+  isFetchingAttRange = false;
+  renderAttendanceLogsTable();
+});
 
   let list = Object.entries(erpState.attendance || {});
 
@@ -1145,11 +1331,43 @@ export async function handleSalaryAdjustmentSubmit(e) {
 export function renderMonthlyPayrollSheet() {
   const tbody = document.getElementById("payrollTableBody");
   if (!tbody) return;
-
+  
   const monthInput = document.getElementById("payrollMonthSelect");
   if (!monthInput || !monthInput.value) return;
-
+  
   const selectedMonth = monthInput.value;
+  const streamStart = getPayrollStreamStartDate();
+  const monthStart = `${selectedMonth}-01`;
+  const monthEnd = `${selectedMonth}-31`;
+  
+  if (monthStart < streamStart && selectedMonth !== lastFetchedPayrollMonth && !isFetchingPayrollMonth && fbQuery && dbRef && currentTenant && navigator.onLine) {
+    lastFetchedPayrollMonth = selectedMonth;
+    isFetchingPayrollMonth = true;
+    Promise.all([
+      fbQuery.get(fbQuery.query(dbRef(`tenants/${currentTenant}/attendance`), fbQuery.orderByChild("date"), fbQuery.startAt(monthStart), fbQuery.endAt(monthEnd))),
+      fbQuery.get(fbQuery.query(dbRef(`tenants/${currentTenant}/salaryAdvances`), fbQuery.orderByChild("date"), fbQuery.startAt(monthStart), fbQuery.endAt(monthEnd))),
+      fbQuery.get(fbQuery.query(dbRef(`tenants/${currentTenant}/salaryAdjustments`), fbQuery.orderByChild("date"), fbQuery.startAt(monthStart), fbQuery.endAt(monthEnd)))
+    ]).then(([attSnap, advSnap, adjSnap]) => {
+      if (attSnap.exists()) {
+        if (!erpState.attendance) erpState.attendance = {};
+        Object.assign(erpState.attendance, attSnap.val());
+      }
+      if (advSnap.exists()) {
+        if (!erpState.salaryAdvances) erpState.salaryAdvances = {};
+        Object.assign(erpState.salaryAdvances, advSnap.val());
+      }
+      if (adjSnap.exists()) {
+  if (!erpState.salaryAdjustments) erpState.salaryAdjustments = {};
+  Object.assign(erpState.salaryAdjustments, adjSnap.val());
+}
+}).catch(() => {
+  lastFetchedPayrollMonth = "";
+}).finally(() => {
+  isFetchingPayrollMonth = false;
+  renderMonthlyPayrollSheet();
+});
+  }
+  
   const allStaff = Object.entries(erpState.employees || {});
 
   let grandBasic = 0;
@@ -1171,17 +1389,19 @@ export function renderMonthlyPayrollSheet() {
     const fixedOtherDeductions = parseFloat(emp.otherDeductions || 0);
     const isEpfEligible = (emp.epfEligible !== "no");
 
-    let daysWorked = 0;
-    let totalOtHours = 0;
+  const workedDatesSet = new Set();
+let totalOtHours = 0;
 
-    // 1. Attendance & OT (BUG #16 REPAIRED: Robust matching)
-    Object.values(erpState.attendance || {}).forEach(att => {
-      const isMatch = (att.employeeId === empId) || (att.empId && att.empId === emp.empId);
-      if (isMatch && att.date && att.date.startsWith(selectedMonth)) {
-        daysWorked += 1;
-        totalOtHours += parseFloat(att.otHours || 0);
-      }
-    });
+// 1. Attendance & OT (Split-shift aware: unique calendar dates counted)
+Object.values(erpState.attendance || {}).forEach(att => {
+  const isMatch = (att.employeeId === empId) || (att.empId && att.empId === emp.empId);
+  if (isMatch && att.date && att.date.startsWith(selectedMonth)) {
+    workedDatesSet.add(att.date);
+    totalOtHours += parseFloat(att.otHours || 0);
+  }
+});
+
+const daysWorked = workedDatesSet.size;
 
     const otAmount = totalOtHours * otRate;
 
@@ -1427,15 +1647,16 @@ export function exportPayrollToPDF() {
     const fixedDeductions = parseFloat(emp.otherDeductions || 0);
     const isEpf = (emp.epfEligible !== "no");
 
-    let daysWorked = 0;
-    let otHours = 0;
-    Object.values(erpState.attendance || {}).forEach(att => {
-      const isMatch = (att.employeeId === key) || (att.empId && att.empId === emp.empId);
-      if (isMatch && att.date && att.date.startsWith(month)) {
-        daysWorked++;
-        otHours += parseFloat(att.otHours || 0);
-      }
-    });
+ const workedDatesSet = new Set();
+let otHours = 0;
+Object.values(erpState.attendance || {}).forEach(att => {
+  const isMatch = (att.employeeId === key) || (att.empId && att.empId === emp.empId);
+  if (isMatch && att.date && att.date.startsWith(month)) {
+    workedDatesSet.add(att.date);
+    otHours += parseFloat(att.otHours || 0);
+  }
+});
+const daysWorked = workedDatesSet.size;
 
     const otAmt = otHours * otRate;
 
@@ -1533,15 +1754,16 @@ export function exportPayrollToCSV() {
     const fixedDeductions = parseFloat(emp.otherDeductions || 0);
     const isEpf = (emp.epfEligible !== "no");
 
-    let daysWorked = 0;
-    let otHours = 0;
-    Object.values(erpState.attendance || {}).forEach(att => {
-      const isMatch = (att.employeeId === key) || (att.empId && att.empId === emp.empId);
-      if (isMatch && att.date && att.date.startsWith(month)) {
-        daysWorked++;
-        otHours += parseFloat(att.otHours || 0);
-      }
-    });
+    const workedDatesSet = new Set();
+let otHours = 0;
+Object.values(erpState.attendance || {}).forEach(att => {
+  const isMatch = (att.employeeId === key) || (att.empId && att.empId === emp.empId);
+  if (isMatch && att.date && att.date.startsWith(month)) {
+    workedDatesSet.add(att.date);
+    otHours += parseFloat(att.otHours || 0);
+  }
+});
+const daysWorked = workedDatesSet.size;
 
     const otAmt = otHours * otRate;
 
