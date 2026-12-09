@@ -124,10 +124,10 @@
           </div>
 
           <div class="space-y-2 text-sm border-t border-gray-800 pt-2">
-            <div class="flex justify-between">
-              <span class="text-gray-400">Cash Received:</span>
-              <span id="cfdTenderedVal" class="font-bold text-white font-mono">Rs. 0.00</span>
-            </div>
+  <div class="flex justify-between">
+    <span id="cfdTenderedLabel" class="text-gray-400">Cash Received:</span>
+    <span id="cfdTenderedVal" class="font-bold text-white font-mono">Rs. 0.00</span>
+  </div>
             <div class="flex justify-between items-center text-base pt-1 border-t border-gray-800">
               <span class="font-black text-emerald-400 uppercase">Change Due (ඉතිරි මුදල):</span>
               <span id="cfdChangeVal" class="text-2xl font-black text-emerald-400 font-mono">Rs. 0.00</span>
@@ -174,103 +174,131 @@
 
     let cfdAutoResetTimer = null;
 
-    // 4. Render Engine
-    function renderCustomerDisplay(payload) {
-      const idleScreen = document.getElementById("cfdIdleScreen");
-      const activeScreen = document.getElementById("cfdActiveOrderScreen");
-      const hotelEl = document.getElementById("cfdHotelName");
-      const welcomeHotelEl = document.getElementById("cfdWelcomeHotel");
-      const footerEl = document.getElementById("cfdFooterNote");
+   // 🛡️ HTML Sanitization Helper for Customer Display
+function escapeHTML(str) {
+  if (str === null || str === undefined) return "";
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
 
-      if (payload.hotelName) {
-        hotelEl.innerText = payload.hotelName.toUpperCase();
-        welcomeHotelEl.innerText = payload.hotelName;
-      }
-      if (payload.footerNote) {
-        footerEl.innerText = payload.footerNote;
-      }
-
-      const cart = payload.cart || [];
-
-      // If cart is completely empty and no pending settlement, show Idle Welcome screen
-      if (cart.length === 0 && !payload.isSettled) {
-        idleScreen.classList.remove("hidden");
-        activeScreen.classList.add("hidden");
-        document.getElementById("cfdStatusText").innerText = "Ready for Order";
-        document.getElementById("cfdStatusBadge").className = "px-3.5 py-1.5 rounded-full text-xs font-black uppercase tracking-wider bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center gap-2";
-        return;
-      }
-
-      // Show Active Order Screen
-      idleScreen.classList.add("hidden");
-      activeScreen.classList.remove("hidden");
-
-      // Populate Items List
-      const itemsContainer = document.getElementById("cfdItemsList");
-      document.getElementById("cfdItemCount").innerText = `${cart.length} Items`;
-      
-      itemsContainer.innerHTML = cart.map(item => `
+// 4. Render Engine (Safe XSS Immune + Detailed Taxes & Clean Reset)
+function renderCustomerDisplay(payload) {
+  const idleScreen = document.getElementById("cfdIdleScreen");
+  const activeScreen = document.getElementById("cfdActiveOrderScreen");
+  const hotelEl = document.getElementById("cfdHotelName");
+  const welcomeHotelEl = document.getElementById("cfdWelcomeHotel");
+  const footerEl = document.getElementById("cfdFooterNote");
+  const settlementBox = document.getElementById("cfdSettlementBox");
+  
+  if (payload.hotelName) {
+    hotelEl.innerText = payload.hotelName.toUpperCase();
+    welcomeHotelEl.innerText = payload.hotelName;
+  }
+  if (payload.footerNote) {
+    footerEl.innerText = payload.footerNote;
+  }
+  
+  const cart = payload.cart || [];
+  
+  // If cart is completely empty and no pending settlement, show Idle Welcome screen
+  if (cart.length === 0 && !payload.isSettled) {
+    idleScreen.classList.remove("hidden");
+    activeScreen.classList.add("hidden");
+    if (settlementBox) settlementBox.classList.add("hidden");
+    document.getElementById("cfdStatusText").innerText = "Ready for Order";
+    document.getElementById("cfdStatusBadge").className = "px-3.5 py-1.5 rounded-full text-xs font-black uppercase tracking-wider bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center gap-2";
+    return;
+  }
+  
+  // Show Active Order Screen
+  idleScreen.classList.add("hidden");
+  activeScreen.classList.remove("hidden");
+  
+  // Populate Items List (XSS Safe)
+  const itemsContainer = document.getElementById("cfdItemsList");
+  document.getElementById("cfdItemCount").innerText = `${cart.length} Items`;
+  
+  itemsContainer.innerHTML = cart.map(item => `
         <div class="p-3 bg-gray-800/70 border border-gray-700/60 rounded-2xl flex justify-between items-center">
           <div class="truncate max-w-xs">
-            <h4 class="font-extrabold text-sm text-white truncate">${item.name}</h4>
+            <h4 class="font-extrabold text-sm text-white truncate">${escapeHTML(item.name)}</h4>
             <div class="flex items-center gap-2 text-xs text-gray-400 mt-0.5">
               <span>Rs. ${parseFloat(item.price || 0).toFixed(2)}</span>
-              ${item.note ? `<span class="text-purple-400 italic">📝 ${item.note}</span>` : ''}
+              ${item.note ? `<span class="text-purple-400 italic font-semibold">📝 ${escapeHTML(item.note)}</span>` : ''}
             </div>
           </div>
           <div class="text-right flex items-center gap-4">
             <span class="text-xs font-black bg-blue-500/20 text-blue-300 border border-blue-500/30 px-2.5 py-1 rounded-xl">x${item.qty}</span>
-            <span class="font-black text-sm text-white font-mono w-24 text-right">Rs. ${(item.price * item.qty).toFixed(2)}</span>
+            <span class="font-black text-sm text-white font-mono w-24 text-right">Rs. ${(parseFloat(item.price || 0) * (parseInt(item.qty) || 1)).toFixed(2)}</span>
           </div>
         </div>
       `).join("");
-
-      // Populate Totals
-      document.getElementById("cfdSubtotal").innerText = `Rs. ${parseFloat(payload.subtotal || 0).toFixed(2)}`;
-      
-      const discRow = document.getElementById("cfdDiscountRow");
-      if (parseFloat(payload.discountAmount || 0) > 0) {
-        discRow.classList.remove("hidden");
-        document.getElementById("cfdDiscountVal").innerText = `-Rs. ${parseFloat(payload.discountAmount).toFixed(2)}`;
-      } else {
-        discRow.classList.add("hidden");
-      }
-
-      const taxRow = document.getElementById("cfdTaxRow");
-      const totalTaxes = (parseFloat(payload.scAmount || 0) + parseFloat(payload.vatAmount || 0) + parseFloat(payload.cslAmount || 0));
-      if (totalTaxes > 0) {
-        taxRow.classList.remove("hidden");
-        document.getElementById("cfdTaxVal").innerText = `+Rs. ${totalTaxes.toFixed(2)}`;
-      } else {
-        taxRow.classList.add("hidden");
-      }
-
-      document.getElementById("cfdNetTotal").innerText = `Rs. ${parseFloat(payload.netTotal || 0).toFixed(2)}`;
-
-      // Payment Settlement & Change Display
-      const settlementBox = document.getElementById("cfdSettlementBox");
-      if (payload.isSettled) {
-        settlementBox.classList.remove("hidden");
-        document.getElementById("cfdPayMethod").innerText = (payload.paymentMethod || "CASH").toUpperCase();
-        document.getElementById("cfdTenderedVal").innerText = `Rs. ${parseFloat(payload.cashTendered || payload.netTotal).toFixed(2)}`;
-        document.getElementById("cfdChangeVal").innerText = `Rs. ${parseFloat(payload.change || 0).toFixed(2)}`;
-        
-        document.getElementById("cfdStatusText").innerText = "Payment Completed";
-        document.getElementById("cfdStatusBadge").className = "px-3.5 py-1.5 rounded-full text-xs font-black uppercase tracking-wider bg-blue-500/20 text-blue-400 border border-blue-500/30 flex items-center gap-2";
-
-        // 🛡️ Auto-reset back to Idle Screen after 10 seconds of showing payment summary
-        if (cfdAutoResetTimer) clearTimeout(cfdAutoResetTimer);
-        cfdAutoResetTimer = setTimeout(() => {
-          renderCustomerDisplay({ cart: [], isSettled: false, hotelName: payload.hotelName, footerNote: payload.footerNote });
-        }, 10000);
-
-      } else {
-        if (cfdAutoResetTimer) clearTimeout(cfdAutoResetTimer);
-        settlementBox.classList.add("hidden");
-        document.getElementById("cfdStatusText").innerText = "Billing in Progress";
-        document.getElementById("cfdStatusBadge").className = "px-3.5 py-1.5 rounded-full text-xs font-black uppercase tracking-wider bg-yellow-500/20 text-yellow-400 border border-yellow-500/30 flex items-center gap-2";
-      }
+  
+  // Populate Totals
+  document.getElementById("cfdSubtotal").innerText = `Rs. ${parseFloat(payload.subtotal || 0).toFixed(2)}`;
+  
+  const discRow = document.getElementById("cfdDiscountRow");
+  if (parseFloat(payload.discountAmount || 0) > 0) {
+    discRow.classList.remove("hidden");
+    document.getElementById("cfdDiscountVal").innerText = `-Rs. ${parseFloat(payload.discountAmount).toFixed(2)}`;
+  } else {
+    discRow.classList.add("hidden");
+  }
+  
+  // 🛎️ Clear Breakdown of Service Charge vs Gov Taxes
+  const taxRow = document.getElementById("cfdTaxRow");
+  const taxLabel = document.getElementById("cfdTaxLabel");
+  const sc = parseFloat(payload.scAmount || 0);
+  const vat = parseFloat(payload.vatAmount || 0);
+  const csl = parseFloat(payload.cslAmount || 0);
+  const totalTaxes = sc + vat + csl;
+  
+  if (totalTaxes > 0) {
+    taxRow.classList.remove("hidden");
+    if (sc > 0 && (vat + csl) > 0) {
+      taxLabel.innerText = "Service Charge & Taxes:";
+    } else if (sc > 0) {
+      taxLabel.innerText = "Service Charge (SC):";
+    } else {
+      taxLabel.innerText = "Government Taxes:";
     }
+    document.getElementById("cfdTaxVal").innerText = `+Rs. ${totalTaxes.toFixed(2)}`;
+  } else {
+    taxRow.classList.add("hidden");
+  }
+  
+  document.getElementById("cfdNetTotal").innerText = `Rs. ${parseFloat(payload.netTotal || 0).toFixed(2)}`;
+  
+// Payment Settlement & Change Display
+if (payload.isSettled) {
+  settlementBox.classList.remove("hidden");
+  const methodUpper = (payload.paymentMethod || "CASH").toUpperCase();
+  document.getElementById("cfdPayMethod").innerText = methodUpper;
+  const tenderedLbl = document.getElementById("cfdTenderedLabel");
+  if (tenderedLbl) tenderedLbl.innerText = methodUpper === "CASH" ? "Cash Received:" : "Amount Paid:";
+  document.getElementById("cfdTenderedVal").innerText = `Rs. ${parseFloat(payload.cashTendered || payload.netTotal).toFixed(2)}`;
+  document.getElementById("cfdChangeVal").innerText = `Rs. ${parseFloat(payload.change || 0).toFixed(2)}`;
+    
+    document.getElementById("cfdStatusText").innerText = "Payment Completed";
+    document.getElementById("cfdStatusBadge").className = "px-3.5 py-1.5 rounded-full text-xs font-black uppercase tracking-wider bg-blue-500/20 text-blue-400 border border-blue-500/30 flex items-center gap-2";
+    
+    // 🛡️ Auto-reset back to Idle Screen after 10 seconds of showing payment summary
+    if (cfdAutoResetTimer) clearTimeout(cfdAutoResetTimer);
+    cfdAutoResetTimer = setTimeout(() => {
+      renderCustomerDisplay({ cart: [], isSettled: false, hotelName: payload.hotelName, footerNote: payload.footerNote });
+    }, 10000);
+    
+  } else {
+    if (cfdAutoResetTimer) clearTimeout(cfdAutoResetTimer);
+    settlementBox.classList.add("hidden");
+    document.getElementById("cfdStatusText").innerText = "Billing in Progress";
+    document.getElementById("cfdStatusBadge").className = "px-3.5 py-1.5 rounded-full text-xs font-black uppercase tracking-wider bg-yellow-500/20 text-yellow-400 border border-yellow-500/30 flex items-center gap-2";
+  }
+}
   </script>
 </body>
 </html>
