@@ -929,18 +929,18 @@ if (matchedEmp) {
 }
 window.handleOfflinePinSubmit = handleOfflinePinSubmit;
 
-// 🛡️ LOGIN SUBMIT HANDLER
+// 🛡️ LOGIN SUBMIT HANDLER (DIRECT FINALIZE + TIMEOUT PROTECTED)
 export async function handleLoginSubmit(ev) {
   if (ev) ev.preventDefault();
   const emailVal = document.getElementById("loginEmail")?.value.trim() || "";
   const passVal = document.getElementById("loginPassword")?.value || "";
   const submitBtn = document.getElementById("loginBtn");
-
+  
   if (!emailVal || !passVal) {
     renderAuthAlert("කරුණාකර Email සහ Password ඇතුළත් කරන්න.");
     return;
   }
-
+  
   try {
     if (submitBtn) {
       submitBtn.disabled = true;
@@ -951,12 +951,16 @@ export async function handleLoginSubmit(ev) {
     bgAuthFailedNeedsManualLogin = false;
     bgAuthCooldownUntil = 0;
     pendingTerminalCreds = { email: emailVal, password: passVal };
-
-    const userCred = await signInWithEmailAndPassword(authInstance, emailVal, passVal);
-
+    
+    const userCred = await withCloudTimeout(
+      signInWithEmailAndPassword(authInstance, emailVal, passVal),
+      12000
+    );
+    
     if (userCred.user) {
       localStorage.setItem("terminal_auth_email", emailVal);
       localStorage.removeItem("terminal_auth_password");
+      await finalizeCloudUserLogin(userCred.user);
     }
   } catch (err) {
     pendingTerminalCreds = null;
@@ -971,6 +975,7 @@ export async function handleLoginSubmit(ev) {
       errDesc = "Login දෝෂයකි: " + err.message;
     }
     renderAuthAlert(errDesc, true);
+  } finally {
     if (submitBtn) {
       submitBtn.disabled = false;
       submitBtn.innerHTML = `<span>Login වන්න</span> <i class="fa-solid fa-arrow-right"></i>`;
@@ -1402,53 +1407,46 @@ export function applyRoleBasedUI(role = "owner", permissions = null) {
   }
 }
 
-// 🛡️ AUTH STATE LISTENER
-onAuthStateChanged(authInstance, async (activeUser) => {
-  const loginBtn = document.getElementById("loginBtn");
-  if (loginBtn) {
-    loginBtn.disabled = false;
-    loginBtn.innerHTML = `<span>Login වන්න</span> <i class="fa-solid fa-arrow-right"></i>`;
-  }
+let activeLoginProcessingUid = null;
+let activeLoginProcessingPromise = null;
 
-if (activeUser) {
-  if (!sessionStorage.getItem("erp_manual_login_active") && sessionStorage.getItem("erp_offline_pin_session") !== "true") {
-    if (!navigator.onLine && localStorage.getItem("pairedHotelTenantId")) {
-      switchAuthMode("offline");
-    } else {
-      switchAuthMode("online");
-    }
-    return;
+async function finalizeCloudUserLogin(activeUser) {
+  if (!activeUser) return;
+  if (activeLoginProcessingUid === activeUser.uid && activeLoginProcessingPromise) {
+    return activeLoginProcessingPromise;
   }
-
+  
+  activeLoginProcessingUid = activeUser.uid;
+  activeLoginProcessingPromise = (async () => {
     try {
-      let snap = await get(ref(dbInstance, `users/${activeUser.uid}`));
+      let snap = await withCloudTimeout(get(ref(dbInstance, `users/${activeUser.uid}`)), 8000);
       let attempts = 0;
-      while (!snap.exists() && attempts < 4) {
+      while (!snap.exists() && attempts < 3) {
         await new Promise(r => setTimeout(r, 600));
-        snap = await get(ref(dbInstance, `users/${activeUser.uid}`));
+        snap = await withCloudTimeout(get(ref(dbInstance, `users/${activeUser.uid}`)), 6000);
         attempts++;
       }
-
+      
       if (!snap.exists()) {
         renderAuthAlert(`🚫 මෙම ගිණුම Database හි users node යටතේ ලියාපදිංචි වී නොමැත.`, true);
         await signOut(authInstance);
         return;
       }
-
+      
       const uData = snap.val();
-const userRole = uData.role || "owner";
-let userPermissions = uData.permissions || null;
-const pairedTenant = localStorage.getItem("pairedHotelTenantId");
-const isBgOfflinePinAuth = sessionStorage.getItem("erp_offline_pin_session") === "true";
-
-if (uData.revoked === true || userRole === "revoked") {
-  pendingTerminalCreds = null;
-  renderAuthAlert("🚫 ඔබගේ සේවක ගිණුම Owner විසින් අවලංගු (Revoked) කර ඇත.", true);
-  await signOut(authInstance);
-  return;
-}
-
-if (userRole !== "owner") {
+      const userRole = uData.role || "owner";
+      let userPermissions = uData.permissions || null;
+      const pairedTenant = localStorage.getItem("pairedHotelTenantId");
+      const isBgOfflinePinAuth = sessionStorage.getItem("erp_offline_pin_session") === "true";
+      
+      if (uData.revoked === true || userRole === "revoked") {
+        pendingTerminalCreds = null;
+        renderAuthAlert("🚫 ඔබගේ සේවක ගිණුම Owner විසින් අවලංගු (Revoked) කර ඇත.", true);
+        await signOut(authInstance);
+        return;
+      }
+      
+      if (userRole !== "owner") {
         if (!pairedTenant || pairedTenant !== uData.tenantId) {
           pendingTerminalCreds = null;
           renderAuthAlert(`🚫 Access Denied: කරුණාකර පළමුව Owner Account එකෙන් ලොග් වන්න.`, true);
@@ -1457,22 +1455,24 @@ if (userRole !== "owner") {
           return;
         }
       }
-
+      
       if (isBgOfflinePinAuth && pairedTenant && uData.tenantId !== pairedTenant) {
         await signOut(authInstance);
         updateHeaderCloudStatusBadge();
         return;
       }
-
+      
       if (userRole === "owner") {
-        const profileSnap = await get(ref(dbInstance, `tenants/${uData.tenantId}/profile`));
-        const hName = profileSnap.exists() ? (profileSnap.val().hotelName || "Hotel") : "Hotel";
+        let hName = "Hotel";
+        try {
+          const profileSnap = await withCloudTimeout(get(ref(dbInstance, `tenants/${uData.tenantId}/profile`)), 6000);
+          if (profileSnap.exists()) hName = profileSnap.val().hotelName || "Hotel";
+        } catch (e) {}
         localStorage.setItem("pairedHotelTenantId", uData.tenantId);
         localStorage.setItem("pairedHotelName", hName);
         updateDeviceTerminalBadgeUI();
       }
-
-      // Save terminal encrypted creds ONLY after full tenant/role validation succeeds
+      
       if (pendingTerminalCreds && pendingTerminalCreds.email === activeUser.email) {
         if (window.electronAPI && window.electronAPI.saveTerminalCreds) {
           window.electronAPI.saveTerminalCreds({
@@ -1483,16 +1483,19 @@ if (userRole !== "owner") {
         }
         pendingTerminalCreds = null;
       }
-
+      
+      if (currentTenant && currentTenant !== uData.tenantId) {
+        clearAllFirebaseStreams();
+      }
       setCurrentTenant(uData.tenantId);
-
+      
       if (!isBgOfflinePinAuth) {
         const activeStaffName = uData.ownerName || activeUser.email.split('@')[0];
         localStorage.setItem("current_cashier_name", activeStaffName);
-
+        
         if (userRole !== "owner" && !userPermissions) {
           try {
-            const empSnap = await get(ref(dbInstance, `tenants/${uData.tenantId}/employees`));
+            const empSnap = await withCloudTimeout(get(ref(dbInstance, `tenants/${uData.tenantId}/employees`)), 6000);
             if (empSnap.exists()) {
               const allEmps = Object.values(empSnap.val());
               const matchedEmp = allEmps.find(e => e.authUid === activeUser.uid || e.loginEmail === activeUser.email);
@@ -1502,21 +1505,21 @@ if (userRole !== "owner") {
             }
           } catch (e) {}
         }
-
+        
         document.getElementById("authScreen")?.classList.add("hidden");
         document.getElementById("mainApp")?.classList.remove("hidden");
         const sideUser = document.getElementById("sideUserName");
         const sideTen = document.getElementById("sideTenantId");
         if (sideUser) sideUser.innerText = uData.ownerName || activeUser.email;
         if (sideTen) sideTen.innerText = uData.tenantId;
-
+        
         applyRoleBasedUI(userRole, userPermissions);
         startLiveClockWidget();
         resetInactivityTimer();
         loadInstalledPrintersToUI();
         promptMainPcRoleIfUnset();
       }
-
+      
       updateHeaderCloudStatusBadge();
       await syncAllOfflineQueuesSafely(true);
       if (activeStreamsTenantId !== uData.tenantId) {
@@ -1530,16 +1533,42 @@ if (userRole !== "owner") {
       if (!navigator.onLine && localStorage.getItem("pairedHotelTenantId")) {
         showLiveToast("⚡ Offline Mode Active", "Internet නොමැති බැවින් Local Offline දත්ත භාවිත වේ.", "info", "fa-bolt");
       } else if (sessionStorage.getItem("erp_offline_pin_session") !== "true") {
-        renderAuthAlert("දත්ත ලබාගැනීමේ දෝෂයකි: " + err.message, true);
+        renderAuthAlert("දත්ත ලබාගැනීමේ දෝෂයකි (හෝ Internet දුර්වලයි): " + err.message, true);
       }
+    } finally {
+      activeLoginProcessingUid = null;
+      activeLoginProcessingPromise = null;
     }
+  })();
+  
+  return activeLoginProcessingPromise;
+}
+
+// 🛡️ AUTH STATE LISTENER
+onAuthStateChanged(authInstance, async (activeUser) => {
+  const loginBtn = document.getElementById("loginBtn");
+  if (loginBtn) {
+    loginBtn.disabled = false;
+    loginBtn.innerHTML = `<span>Login වන්න</span> <i class="fa-solid fa-arrow-right"></i>`;
+  }
+  
+  if (activeUser) {
+    if (!sessionStorage.getItem("erp_manual_login_active") && sessionStorage.getItem("erp_offline_pin_session") !== "true") {
+      if (!navigator.onLine && localStorage.getItem("pairedHotelTenantId")) {
+        switchAuthMode("offline");
+      } else {
+        switchAuthMode("online");
+      }
+      return;
+    }
+    await finalizeCloudUserLogin(activeUser);
   } else {
     // 🛡️ Never kick out an active Offline PIN cashier session if background auth fails/drops
     if (sessionStorage.getItem("erp_offline_pin_session") === "true" && currentTenant) {
       updateHeaderCloudStatusBadge();
       return;
     }
-
+    
     setCurrentTenant(null);
     currentStaffPermissions = null;
     clearAllFirebaseStreams();
