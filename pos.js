@@ -358,25 +358,104 @@ function extractTableNum(val) {
 }
 
 export async function closeBillTab(key, ev) {
-    if (ev) ev.stopPropagation();
-    const keys = Object.keys(erpState.activeBills || {});
-    if (keys.length <= 1) {
-      showLiveToast("ℹ️ Bill Tab Notice", "අවම වශයෙන් එක් Bill Tab එකක්වත් තිබිය යුතුය.", "info", "fa-circle-info");
+  if (ev) ev.stopPropagation();
+  const keys = Object.keys(erpState.activeBills || {});
+  if (keys.length <= 1) {
+    showLiveToast("ℹ️ Bill Tab Notice", "අවම වශයෙන් එක් Bill Tab එකක්වත් තිබිය යුතුය.", "info", "fa-circle-info");
+    return;
+  }
+  
+  const b = erpState.activeBills[key];
+  if (!b) return;
+  
+  if (b.guestBillPrinted) {
+    showLiveToast("🔒 බිල Lock කර ඇත!", `${b.name} සඳහා Guest Bill එක දැනටමත් Print කර ඇත. Payment Method තෝරා Settle Payment කිරීමෙන් පමණක් මෙය ඉවත් කළ හැක!`, "warning", "fa-lock");
+    return;
+  }
+  
+  const cartList = b.cart || [];
+  const hasSentItems = cartList.some(i => (parseInt(i.sentQty) || 0) > 0);
+  
+  if (hasSentItems) {
+    const confirmMsg = `⚠️ ${b.name} හි කුස්සියට/බාර් එකට යැවූ කෑම (Sent KOT/BOT) අඩංගුයි. මෙම Tab එක වැසීමට නම් සියලුම ඇණවුම් අවලංගු (Cancel KOT/BOT) කළ යුතුය. ඉදිරියට යාමට අවශ්‍යද?`;
+    if (!confirm(confirmMsg)) return;
+    
+    const reason = await showCustomInputModal(
+      "Cancel Table Order & Close Tab",
+      "උදා: Table Cancelled / Wrong Table",
+      "",
+      `Table ${b.tableNo || 'N/A'} හි මුළු ඇණවුමම අවලංගු කිරීමට හේතුව ඇතුළත් කරන්න`,
+      "fa-ban"
+    );
+    
+    if (!reason || !reason.trim()) {
+      showLiveToast("ℹ️ Action Cancelled", "හේතුවක් ඇතුළත් නොකළ බැවින් Tab එක වැසීම නැවතුණි.", "info", "fa-circle-info");
       return;
     }
     
-    const b = erpState.activeBills[key];
-    if (b && b.guestBillPrinted) {
-      showLiveToast("🔒 බිල Lock කර ඇත!", `${b.name} සඳහා Guest Bill එක දැනටමත් Print කර ඇත. Payment Method තෝරා Settle Payment කිරීමෙන් පමණක් මෙය ඉවත් කළ හැක!`, "warning", "fa-lock");
-      return;
-    }
-    if (b && b.cart && b.cart.length > 0) {
-      if (!confirm(`${b.name} හි කෑම ඇණවුම් අඩංගුයි. මෙම බිල ඉවත් කිරීමට අවශ්‍යද?`)) {
-        return;
+    const cancelReason = reason.trim();
+    const staffName = b.waiterName || localStorage.getItem("current_cashier_name") || "Staff";
+    const kitchenCancelItems = [];
+    const barCancelItems = [];
+    
+    for (const item of cartList) {
+      const sentQ = parseInt(item.sentQty) || 0;
+      if (sentQ > 0) {
+        const station = getDishStationTarget(item.dishId);
+        const pItem = { dishId: item.dishId, name: item.name, qty: sentQ, reason: cancelReason, station };
+        if (station === "bar") barCancelItems.push(pItem);
+        else kitchenCancelItems.push(pItem);
       }
     }
+    
+    const isDesktopPrinterHost = !!(window.electronAPI && window.electronAPI.printSilent);
+    if (isDesktopPrinterHost) {
+      enqueuePrintJob(async () => {
+        const pr = erpState.settings?.printers || {};
+        const kitchenPrinter = (pr.p2?.device || pr.p1?.device || "").trim();
+        const barPrinter = (pr.p3?.device || pr.p1?.device || "").trim();
+        
+        if (kitchenCancelItems.length > 0) {
+          const htmlSlip = formatCancellationTicket({
+            tableNo: b.tableNo || "N/A",
+            orderType: b.orderType || "Dine-in",
+            waiterName: staffName,
+            timestamp: new Date().toISOString(),
+            items: kitchenCancelItems
+          }, "KOT");
+          await sendDirectSilentPrint(kitchenPrinter, htmlSlip);
+        }
+        
+        if (barCancelItems.length > 0) {
+          const htmlSlip = formatCancellationTicket({
+            tableNo: b.tableNo || "N/A",
+            orderType: b.orderType || "Dine-in",
+            waiterName: staffName,
+            timestamp: new Date().toISOString(),
+            items: barCancelItems
+          }, "BOT");
+          await sendDirectSilentPrint(barPrinter, htmlSlip);
+        }
+      });
+    } else {
+      showLiveToast("🖨️ Sending Cancel Slip...", "Main PC එකෙන් Cancel Slip එක Print වෙමින් පවතී...", "info", "fa-spinner fa-spin");
+      const allCancelItems = [...kitchenCancelItems, ...barCancelItems];
+      const ackOk = await sendMobileCancelPrintAndWaitAck(allCancelItems, b);
+      if (!ackOk) return;
+    }
+    
+    for (const item of [...kitchenCancelItems, ...barCancelItems]) {
+      await markKDSItemAsCancelled(b.tableNo, item.dishId, item.name, item.qty, cancelReason);
+    }
+    
+    showLiveToast("❌ Order Cancelled", "සියලුම කෑම අවලංගු කර කුස්සියට හා බාර් එකට දැනුම් දෙන ලදී.", "warning", "fa-ban");
+  } else if (cartList.length > 0) {
+    if (!confirm(`${b.name} හි කෑම ඇණවුම් අඩංගුයි. මෙම බිල ඉවත් කිරීමට අවශ්‍යද?`)) {
+      return;
+    }
+  }
   
-  if (b && b.tableNo) {
+  if (b.tableNo) {
     const allTablesToRelease = [b.tableNo, ...(b.mergedTables || [])];
     allTablesToRelease.forEach(tblNumStr => {
       const tNum = extractTableNum(tblNumStr);
@@ -402,6 +481,10 @@ export async function closeBillTab(key, ev) {
   }
   
   delete erpState.activeBills[key];
+  
+  if (window.electronAPI && window.electronAPI.vaultClearDirtyBill && currentTenant) {
+    window.electronAPI.vaultClearDirtyBill({ tenantId: currentTenant, billKey: key }).catch(() => {});
+  }
   
   if (dbRef && removeFn && currentTenant && navigator.onLine && isAuthReady()) {
     try {
