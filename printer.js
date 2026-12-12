@@ -243,11 +243,11 @@ export function formatCancellationTicket(ticket, stationType = "KOT") {
   const itemsHtml = (ticket.items || []).map(i => `
     <div style="border-bottom: 1.5px dashed #000000; padding: 4px 0; margin-bottom: 3px; width: 100%; color: #000000;">
       <div style="display: flex; justify-content: space-between; align-items: flex-start; width: 100%;">
-        <span style="flex: 1; font-weight: 900; font-size: 13px; line-height: 1.25; color: #000000; word-break: break-word;">
+        <span style="flex: 1; font-weight: 900; font-size: 15px; line-height: 1.3; color: #000000; word-break: break-word;">
           [CANCEL] ${i.name}
         </span>
-        <span style="flex-shrink: 0; font-weight: 900; font-size: 14px; text-align: right; padding-left: 6px; color: #000000; white-space: nowrap;">
-          [ -x${i.qty} ]
+        <span style="flex-shrink: 0; font-weight: 900; font-size: 17px; text-align: right; padding-left: 6px; color: #000000; white-space: nowrap;">
+          -x${i.qty}
         </span>
       </div>
       ${i.reason ? `<div style="font-size: 10.5px; font-weight: 900; background: #eee; padding: 2px 4px; margin-top: 3px; border-left: 3px solid #000000; color: #000000;">>> REASON: ${i.reason}</div>` : ''}
