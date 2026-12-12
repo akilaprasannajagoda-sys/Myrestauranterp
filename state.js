@@ -47,7 +47,7 @@ export const erpState = {
       p1: { name: "Main Cashier 1", device: "POS-80", bill: true, kot: false },
       p2: { name: "Hot Kitchen KOT", device: "POS80-Kitchen", bill: false, kot: true },
       p3: { name: "Juice & Bar KOT", device: "POS80-Bar", bill: false, kot: true },
-      p4: { name: "Cashier 2 / Accounts", device: "POS80-Accounts", bill: true, kot: false }
+      p4: { name: "Cashier 2 / Accounts", device: "POS80-Accounts", bill: false, kot: false }
     }
   }
 };
