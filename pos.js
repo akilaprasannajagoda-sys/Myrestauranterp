@@ -1744,20 +1744,20 @@ if (timeEl) timeEl.innerText = new Date(payload.timestamp || Date.now()).toLocal
 if (staffEl) staffEl.innerText = `SERVER: ${activeStaff}`;
 
 if (itemsContainer) {
-    itemsContainer.innerHTML = payload.items.map(i => `
-      <div style="border-bottom: 1.5px dashed #000000; padding: 3px 0; margin-bottom: 2px; width: 100%; color: #000000;">
+  itemsContainer.innerHTML = payload.items.map(i => `
+      <div style="border-bottom: 1.5px dashed #000000; padding: 4px 0; margin-bottom: 3px; width: 100%; color: #000000;">
         <div style="display: flex; justify-content: space-between; align-items: flex-start; width: 100%;">
-          <span style="flex: 1; font-weight: 800; font-size: inherit; line-height: 1.25; color: #000000; word-break: break-word;">
-            ${i.name}${i.isAddOn ? ' <span style="font-size: 0.8em; border: 1.5px solid #000000; padding: 0 2px; font-weight: 900;">ADD-ON</span>' : ''}
+          <span style="flex: 1; font-weight: 900; font-size: 15px; line-height: 1.3; color: #000000; word-break: break-word;">
+            ${i.name}${i.isAddOn ? ' <span style="font-size: 11px; border: 1.5px solid #000000; padding: 0 3px; font-weight: 900;">ADD-ON</span>' : ''}
           </span>
-          <span style="flex-shrink: 0; font-weight: 900; font-size: 1.15em; text-align: right; padding-left: 4px; color: #000000; white-space: nowrap;">
-            [ x${i.qty} ]
+          <span style="flex-shrink: 0; font-weight: 900; font-size: 17px; text-align: right; padding-left: 6px; color: #000000; white-space: nowrap;">
+            x${i.qty}
           </span>
         </div>
-        ${i.note ? `<div style="font-size: 0.85em; font-weight: 900; background: #eee; padding: 1px 3px; margin-top: 2px; border-left: 3px solid #000000; color: #000000;">>> NOTE: ${i.note}</div>` : ''}
+        ${i.note ? `<div style="font-size: 12px; font-weight: 900; background: #eee; padding: 2px 4px; margin-top: 3px; border-left: 3px solid #000000; color: #000000;">>> NOTE: ${i.note}</div>` : ''}
       </div>
     `).join("");
-  }
+}
 
   const rawText = formatStationOrderTicket(payload, ticketType);
 return await sendDirectSilentPrint(targetPrinter, rawText, "kotPrintModal");
@@ -2322,11 +2322,17 @@ const estimateData = {
   showLiveToast("📄 Pre-Bill Printed", `Table ${currentBill.tableNo || 'N/A'} සඳහා Estimate බිලක් Print කරන ලදී.`, "info", "fa-file-lines");
 }
 
+let isPrintingGuestBill = false;
+
 // 🧾 STEP 1 (2-STEP MODE): PRINT GUEST BILL WITHOUT CLEARING CART OR SETTLING PAYMENT
 export async function printGuestBillForTable(sendWhatsApp = false) {
-  const currentBill = getActiveBillData();
-  const cartList = currentBill.cart || [];
-  if (cartList.length === 0) return;
+    if (isPrintingGuestBill) return;
+    const currentBill = getActiveBillData();
+    const cartList = currentBill.cart || [];
+    if (cartList.length === 0) return;
+    
+    isPrintingGuestBill = true;
+    try {
   
   const discIn = document.getElementById("cartDiscountInput");
   const discVal = parseFloat(discIn ? discIn.value : 0) || 0;
@@ -2399,6 +2405,9 @@ export async function printGuestBillForTable(sendWhatsApp = false) {
   syncActiveBillToFormUI();
   renderBillTabsBar();
   showLiveToast("🧾 Guest Bill Printed", `බිල (${pendingInvNo}) Print විය. Cash/Card ආ පසු 'Settle Payment' ඔබන්න. (Cart එක Lock කර ඇත)`, "info", "fa-lock");
+  } finally {
+    isPrintingGuestBill = false;
+  }
 }
 
 // ✅ STEP 2 (2-STEP MODE): SETTLE PAYMENT AFTER GUEST SENDS CASH / CARD
@@ -3026,19 +3035,43 @@ if (inv.isUnsettledGuestBill) {
 }
   
   const rawText = formatReceiptRawText(inv, "Counter");
+let installedPrinters = [];
+try {
+  if (window.electronAPI && window.electronAPI.getPrinters) {
+    installedPrinters = await window.electronAPI.getPrinters() || [];
+  }
+} catch (e) {}
+
+const resolvePhysicalPrinter = (requestedName) => {
+  const cleanReq = (requestedName || "").trim().toLowerCase();
+  if (cleanReq && installedPrinters.length > 0) {
+    const matched = installedPrinters.find(ip => {
+      const pName = (ip.name || "").toLowerCase();
+      return pName === cleanReq || pName.includes(cleanReq) || cleanReq.includes(pName);
+    });
+    if (matched) return matched.name;
+  }
+  if (installedPrinters.length > 0) {
+    const def = installedPrinters.find(ip => ip.isDefault) || installedPrinters[0];
+    return def.name;
+  }
+  return (requestedName || "").trim();
+};
+
 const billPrinters = [];
 const seenDev = new Set();
 [pr.p1, pr.p2, pr.p3, pr.p4].forEach(p => {
   if (p && p.bill && p.device && p.device.trim()) {
-    const d = p.device.trim();
-    if (!seenDev.has(d.toLowerCase())) {
-      seenDev.add(d.toLowerCase());
-      billPrinters.push(d);
+    const resolvedName = resolvePhysicalPrinter(p.device);
+    const dedupKey = (resolvedName || p.device.trim()).toLowerCase();
+    if (!seenDev.has(dedupKey)) {
+      seenDev.add(dedupKey);
+      billPrinters.push(resolvedName || p.device.trim());
     }
   }
 });
 if (billPrinters.length === 0) {
-  billPrinters.push(targetDev);
+  billPrinters.push(resolvePhysicalPrinter(targetDev));
 }
 for (const dev of billPrinters) {
   await sendDirectSilentPrint(dev, rawText, "receiptModal");
