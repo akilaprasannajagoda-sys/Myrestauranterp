@@ -99,10 +99,10 @@ to { transform: translateY(0); opacity: 1; }
       }
 
       #viewPos {
-        height: calc(100vh - 68px) !important;
-        max-height: calc(100vh - 68px) !important;
-        overflow: hidden !important;
-      }
+  height: calc(100vh - 60px) !important;
+  max-height: calc(100vh - 60px) !important;
+  overflow: hidden !important;
+}
 
       #viewTables, #viewKitchen, #viewMenu, #viewInventory, 
       #viewSuppliersGrn, #viewCustomers, #viewPettyCash, 
@@ -690,8 +690,8 @@ grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
     </div>
   </div>
   
-  <!-- COMPACT INDEPENDENT SCROLLABLE CART ITEMS LIST -->
-  <div id="cartItems" class="flex-1 overflow-y-auto space-y-1 py-1 my-1 border-y border-gray-100 text-xs min-h-[65px] max-h-[165px]">
+<!-- COMPACT INDEPENDENT SCROLLABLE CART ITEMS LIST -->
+<div id="cartItems" class="flex-1 overflow-y-auto space-y-1 py-1 my-0.5 border-y border-gray-100 text-xs min-h-[40px] max-h-[110px]">
     <p class="text-center text-gray-400 py-3 text-xs">Cart එක හිස්ය. කෑම වර්ගයක් තෝරන්න.</p>
   </div>
   
@@ -2587,10 +2587,10 @@ grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
                     <input type="text" id="p1_device" list="installedPrintersList" placeholder="Select Printer" value="POS-80" class="w-full p-1.5 border border-indigo-300 rounded-lg text-xs font-mono bg-white outline-none text-indigo-900">
                   </div>
                   <div class="space-y-1 text-[11px] text-gray-600 pt-1 border-t border-gray-200">
-                    <label class="flex items-center gap-1.5 cursor-pointer">
-                      <input type="checkbox" id="p1_bill" checked class="w-4 h-4 text-blue-600 rounded">
-                      <span>Print Bills</span>
-                    </label>
+              <label class="flex items-center gap-1.5 cursor-pointer">
+  <input type="checkbox" id="p4_bill" class="w-4 h-4 text-blue-600 rounded">
+  <span>Print Bills</span>
+</label>
                     <label class="flex items-center gap-1.5 cursor-pointer">
                       <input type="checkbox" id="p1_kot" class="w-4 h-4 text-yellow-600 rounded">
                       <span>Print KOT</span>
@@ -2615,16 +2615,16 @@ grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
                     <label class="text-[9px] text-indigo-700 uppercase block mb-0.5">Windows Printer</label>
                     <input type="text" id="p2_device" list="installedPrintersList" placeholder="Select Printer" value="POS80-Kitchen" class="w-full p-1.5 border border-indigo-300 rounded-lg text-xs font-mono bg-white outline-none text-indigo-900">
                   </div>
-                  <div class="space-y-1 text-[11px] text-gray-600 pt-1 border-t border-gray-200">
-                    <label class="flex items-center gap-1.5 cursor-pointer">
-                      <input type="checkbox" id="p2_bill" class="w-4 h-4 text-blue-600 rounded">
-                      <span>Print Bills</span>
-                    </label>
-                    <label class="flex items-center gap-1.5 cursor-pointer">
-                      <input type="checkbox" id="p2_kot" checked class="w-4 h-4 text-yellow-600 rounded">
-                      <span>Print KOT</span>
-                    </label>
-                  </div>
+       <div class="space-y-1 text-[11px] text-gray-600 pt-1 border-t border-gray-200">
+  <label class="flex items-center gap-1.5 cursor-pointer">
+    <input type="checkbox" id="p1_bill" checked class="w-4 h-4 text-blue-600 rounded">
+    <span>Print Bills</span>
+  </label>
+  <label class="flex items-center gap-1.5 cursor-pointer">
+    <input type="checkbox" id="p1_kot" class="w-4 h-4 text-yellow-600 rounded">
+    <span>Print KOT</span>
+  </label>
+</div>
                   <button type="button" onclick="testDirectPrinter('p2')" class="w-full py-1 bg-gray-200 hover:bg-gray-300 text-gray-700 rounded-lg text-[10px] font-bold transition cursor-pointer">
                     <i class="fa-solid fa-vial"></i> Test Print
                   </button>
