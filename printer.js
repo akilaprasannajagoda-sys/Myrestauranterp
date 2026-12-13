@@ -7,7 +7,7 @@
 // ==========================================================================
 
 import { erpState, currentTenantInfo } from './state.js';
-import { showLiveToast } from './utils.js';
+import { showLiveToast, getLocalDateString, escapeHTML } from './utils.js';
 
 // ESC/POS Standard Thermal Commands
 const ESC = "\x1B";
@@ -177,7 +177,7 @@ if (inv.isUnsettledGuestBill) {
   return text;
 }
 
-// 2. DYNAMIC KOT & BOT STATION ORDER TICKET FORMATTER (ADAPTIVE 80MM / 58MM ESC/POS WITH AUTO-WRAP)
+// 2. DYNAMIC KOT & BOT STATION ORDER TICKET FORMATTER (ADAPTIVE 80MM / 58MM ESC/POS WITH AUTO-WRAP + DATE)
 export function formatStationOrderTicket(ticket, stationType = "KOT") {
   const isBar = (stationType || "").toUpperCase() === "BOT";
   const title = isBar ? "*** BAR ORDER TICKET (BOT) ***" : "*** KITCHEN ORDER TICKET (KOT) ***";
@@ -188,13 +188,16 @@ export function formatStationOrderTicket(ticket, stationType = "KOT") {
   const doubleDivider = "=".repeat(lineWidth) + "\n";
   
   const staffName = ticket.cashierName || ticket.waiterName || localStorage.getItem("current_cashier_name") || "Staff";
-
-let text = CMD_INIT;
-text += CMD_CENTER + CMD_BOLD_ON + `${title}\n` + CMD_BOLD_OFF;
-text += CMD_BOLD_ON + `TABLE: ${ticket.tableNo || 'N/A'}\n` + CMD_BOLD_OFF;
-text += `Type: ${(ticket.orderType || 'Dine-in').toUpperCase()} | Time: ${new Date(ticket.timestamp || Date.now()).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit', second:'2-digit'})}\n`;
-text += `SERVER: ${staffName}\n`;
-text += CMD_LEFT + doubleDivider;
+  const orderTimeVal = ticket.timestamp || Date.now();
+  const dateStr = getLocalDateString(orderTimeVal);
+  const timeStr = new Date(orderTimeVal).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  
+  let text = CMD_INIT;
+  text += CMD_CENTER + CMD_BOLD_ON + `${title}\n` + CMD_BOLD_OFF;
+  text += CMD_BOLD_ON + `TABLE: ${ticket.tableNo || 'N/A'}\n` + CMD_BOLD_OFF;
+  text += `Type: ${(ticket.orderType || 'Dine-in').toUpperCase()} | Date: ${dateStr}\n`;
+  text += `SERVER: ${staffName} | Time: ${timeStr}\n`;
+  text += CMD_LEFT + doubleDivider;
   
   if (is58) {
     text += CMD_BOLD_ON + "ITEM NAME                    QTY\n" + CMD_BOLD_OFF;
@@ -205,7 +208,7 @@ text += CMD_LEFT + doubleDivider;
   
   const nameWidth = is58 ? 24 : 38;
   const qtyWidth = is58 ? 6 : 8;
-
+  
   (ticket.items || []).forEach(i => {
     const tag = i.isAddOn ? " (+ADD)" : "";
     const fullName = i.name + tag;
@@ -214,12 +217,12 @@ text += CMD_LEFT + doubleDivider;
     
     // First line with Qty on the right
     text += CMD_BOLD_ON + `${(nameLines[0] || '').padEnd(nameWidth, " ")} ${qtyStr}\n` + CMD_BOLD_OFF;
-
+    
     // Remaining lines of item name wrapped cleanly
     for (let l = 1; l < nameLines.length; l++) {
       text += CMD_BOLD_ON + `  ${nameLines[l]}\n` + CMD_BOLD_OFF;
     }
-
+    
     if (i.note) {
       text += `  >> NOTE: ${i.note}\n`;
     }
@@ -233,48 +236,58 @@ text += CMD_LEFT + doubleDivider;
   return text;
 }
 
-// 🛡️ 2.1 KOT & BOT CANCELLATION (VOID) TICKET HTML FORMATTER (ZERO CLIPPING & NO WEIRD CHARACTERS)
+// 🛡️ 2.1 KOT & BOT CANCELLATION (VOID) TICKET HTML FORMATTER (LARGE READABLE FONT + DATE + ZERO CLIPPING)
 export function formatCancellationTicket(ticket, stationType = "KOT") {
   const isBar = (stationType || "").toUpperCase() === "BOT";
   const title = isBar ? "*** BAR ORDER CANCELLED (VOID BOT) ***" : "*** KITCHEN ORDER CANCELLED (VOID KOT) ***";
   const tagline = isBar ? "DO NOT PREPARE / STOP BAR ORDER" : "DO NOT PREPARE / STOP COOKING";
-  const timeStr = new Date(ticket.timestamp || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-
+  const orderTimeVal = ticket.timestamp || Date.now();
+  const dateStr = getLocalDateString(orderTimeVal);
+  const timeStr = new Date(orderTimeVal).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  
+  const is58 = (erpState.settings?.paperWidth === "58mm");
+  const itemFontSize = is58 ? "16.5px" : "19px";
+  const qtyFontSize = is58 ? "19px" : "22px";
+  const reasonFontSize = is58 ? "12px" : "13.5px";
+  
   const itemsHtml = (ticket.items || []).map(i => `
-    <div style="border-bottom: 1.5px dashed #000000; padding: 4px 0; margin-bottom: 3px; width: 100%; color: #000000;">
+    <div style="border-bottom: 1.5px dashed #000000; padding: 5px 0; margin-bottom: 3px; width: 100%; color: #000000;">
       <div style="display: flex; justify-content: space-between; align-items: flex-start; width: 100%;">
-        <span style="flex: 1; font-weight: 900; font-size: 15px; line-height: 1.3; color: #000000; word-break: break-word;">
-          [CANCEL] ${i.name}
+        <span style="flex: 1; min-width: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; font-weight: 900; font-size: ${itemFontSize}; line-height: 1.25; color: #000000; overflow-wrap: break-word; word-break: break-word;">
+          [CANCEL] ${escapeHTML(i.name)}
         </span>
-        <span style="flex-shrink: 0; font-weight: 900; font-size: 17px; text-align: right; padding-left: 6px; color: #000000; white-space: nowrap;">
+        <span style="flex-shrink: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; font-weight: 900; font-size: ${qtyFontSize}; line-height: 1.15; text-align: right; padding-left: 8px; color: #000000; white-space: nowrap;">
           -x${i.qty}
         </span>
       </div>
-      ${i.reason ? `<div style="font-size: 10.5px; font-weight: 900; background: #eee; padding: 2px 4px; margin-top: 3px; border-left: 3px solid #000000; color: #000000;">>> REASON: ${i.reason}</div>` : ''}
+      ${i.reason ? `<div style="font-size: ${reasonFontSize}; font-weight: 800; background: #eeeeee; padding: 2px 5px; margin-top: 4px; border-left: 3px solid #000000; color: #000000; overflow-wrap: break-word; word-break: break-word;">>> REASON: ${escapeHTML(i.reason)}</div>` : ''}
     </div>
   `).join("");
-
+  
   return `
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Courier New', monospace; color: #000000; line-height: 1.35; width: 100%;">
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; color: #000000; line-height: 1.35; width: 100%;">
       
       <!-- HEADER -->
       <div style="text-align: center; border-bottom: 2px dashed #000000; padding-bottom: 4px; margin-bottom: 4px;">
-        <div style="font-size: 12px; font-weight: 900; letter-spacing: 0.5px;">${title}</div>
+        <div style="font-size: 12.5px; font-weight: 900; letter-spacing: 0.4px;">${title}</div>
         
         <!-- PROMINENT TABLE NUMBER -->
         <div style="font-size: 18px; font-weight: 900; border: 2px solid #000000; padding: 2px 8px; margin: 4px auto; display: inline-block; min-width: 44mm; text-align: center;">
-          TABLE: ${ticket.tableNo || 'N/A'}
+          TABLE: ${escapeHTML(ticket.tableNo || 'N/A')}
         </div>
         
-        <div style="display: flex; justify-content: space-between; font-size: 10.5px; font-weight: 800; margin-top: 3px;">
-          <span>TYPE: ${(ticket.orderType || 'DINE-IN').toUpperCase()}</span>
-          <span>${timeStr}</span>
+        <div style="display: flex; justify-content: space-between; font-size: 11px; font-weight: 800; margin-top: 3px; gap: 4px;">
+          <span>TYPE: ${escapeHTML((ticket.orderType || 'DINE-IN').toUpperCase())}</span>
+          <span style="white-space: nowrap;">DATE: ${escapeHTML(dateStr)}</span>
         </div>
-        ${ticket.waiterName ? `<div style="text-align: left; font-size: 10px; font-weight: 800; margin-top: 2px;">Staff: ${ticket.waiterName}</div>` : ''}
+        <div style="display: flex; justify-content: space-between; font-size: 11px; font-weight: 800; margin-top: 2px; gap: 4px;">
+          <span style="flex: 1; min-width: 0; text-align: left; overflow-wrap: break-word;">${ticket.waiterName ? `Staff: ${escapeHTML(ticket.waiterName)}` : ''}</span>
+          <span style="flex-shrink: 0; text-align: right; white-space: nowrap;">${escapeHTML(timeStr)}</span>
+        </div>
       </div>
 
       <!-- SECTION TITLE -->
-      <div style="font-size: 11px; font-weight: 900; border-bottom: 1.5px solid #000000; padding: 2px 0 3px 0; margin-bottom: 4px; color: #000000;">
+      <div style="font-size: 11.5px; font-weight: 900; border-bottom: 1.5px solid #000000; padding: 2px 0 3px 0; margin-bottom: 4px; color: #000000;">
         CANCELLED ITEMS (සකස් කිරීම නවත්වන්න):
       </div>
 
