@@ -8,7 +8,7 @@
 // ==========================================================================
 
 import { erpState, currentTenant, currentTenantInfo, currentUserRole, sharedOfflineDB } from './state.js';
-import { showLiveToast, downloadCSVFile, generateReportPDF, getLocalDateString, formatDateTimeLocal, showCustomInputModal, verifyPin } from './utils.js';
+import { showLiveToast, downloadCSVFile, generateReportPDF, getLocalDateString, formatDateTimeLocal, showCustomInputModal, verifyPin, normalizeTableKey, escapeHTML } from './utils.js';
 
 let cachedPendingLocalInvoices = [];
 let pendingCacheLastLoadedAt = 0;
@@ -1636,12 +1636,60 @@ export function exportCurrentReportToCSV() {
 // 5. SMART SHIFT-BASED DAY-END Z-REPORT (WITH DETAILED CARD BREAKDOWN & RECONCILIATION)
 export let currentZReportCalculatedData = null;
 
+function getOccupiedTableNumbersList() {
+  const occupiedMap = new Map();
+  const addOccupied = (rawNo) => {
+    const clean = String(rawNo || "").trim();
+    if (!clean || clean.toUpperCase() === "N/A") return;
+    const key = normalizeTableKey(clean);
+    if (key && !occupiedMap.has(key)) {
+      occupiedMap.set(key, clean);
+    }
+  };
+  
+  Object.values(erpState.tables || {}).forEach(t => {
+    if (t && (t.status === "Occupied" || t.status === "Merged")) {
+      addOccupied(t.tableNo);
+    }
+  });
+  
+  Object.values(erpState.activeBills || {}).forEach(b => {
+    if (!b) return;
+    const hasActiveContent = (Array.isArray(b.cart) && b.cart.length > 0) || !!b.guestBillPrinted;
+    if (hasActiveContent && b.tableNo) {
+      addOccupied(b.tableNo);
+      if (Array.isArray(b.mergedTables)) {
+        b.mergedTables.forEach(m => addOccupied(m));
+      }
+    }
+  });
+  
+  return Array.from(occupiedMap.values()).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+}
+
+function showDayEndOccupiedWarning(occupiedTables) {
+  const occTxt = document.getElementById("dayEndOccupiedWarningText");
+  if (occTxt) {
+    const formattedTables = occupiedTables.map(t => /^table/i.test(t) ? t : `Table ${t}`).join(", ");
+    occTxt.innerHTML = `දැනට පාරිභෝගිකයින් සිටින / විවෘත කර ඇති මේස (Occupied Tables) ඇත:<br><br><b class="text-red-700 text-sm">${escapeHTML(formattedTables)}</b><br><br>Day-End (Z-Report) දැමීමට පෙර කරුණාකර එම මේස වල බිල්පත් අවසන් (Settle) කර හිස් කරන්න.`;
+  }
+  document.getElementById("dayEndOccupiedWarningModal")?.classList.remove("hidden");
+}
+
 export async function openDayEndModal() {
     if (window.hasModulePermission && !window.hasModulePermission("dayEnd")) {
       showLiveToast("🚫 අවසර නැත", "Day-End (Z-Report) විවෘත කිරීමට ඔබට අවසර නැත.", "warning", "fa-lock");
       return;
     }
-    // 🚫 STRICT RULE: Block Day-End Z-Report if ANY unsynced invoice exists in Local DB!
+    
+    // 🚫 STRICT RULE 1: Block Day-End Z-Report if ANY table is currently Occupied or Merged!
+    const occupiedTables = getOccupiedTableNumbersList();
+    if (occupiedTables.length > 0) {
+      showDayEndOccupiedWarning(occupiedTables);
+      return;
+    }
+    
+    // 🚫 STRICT RULE 2: Block Day-End Z-Report if ANY unsynced invoice exists in Local DB!
     const pendingLocalList = await refreshPendingLocalInvoicesCache();
     if (pendingLocalList && pendingLocalList.length > 0) {
       const pendingSum = pendingLocalList.reduce((acc, it) => acc + parseFloat((it.invoiceData || it).netTotal || 0), 0);
@@ -1650,8 +1698,8 @@ export async function openDayEndModal() {
         warnTxt.innerHTML = `Local Database එකේ Firebase වෙත Sync නොවුණු බිල් <b>${pendingLocalList.length} ක්</b> (Rs. ${pendingSum.toFixed(2)}) ඇත!<br><br>Day-End (Z-Report) දැමීමට පෙර කරුණාකර Internet සම්බන්ධ කර එම බිල් සියල්ල Cloud වෙත Sync කරන්න.`;
       }
       document.getElementById("dayEndPendingWarningModal")?.classList.remove("hidden");
-return;
-}
+      return;
+    }
 
 // ⚠️ Check if any open tables have printed Guest Bills awaiting Cash/Card settlement
 const unsettledGuestBills = Object.values(erpState.activeBills || {}).filter(
@@ -2090,7 +2138,14 @@ export function calculateDayEndVariance() {
 
 // 🔒 SAVE Z-REPORT & SILENT DIRECT HARDWARE PRINT
 export async function printAndSaveZReport() {
-  if (!currentZReportCalculatedData) return;
+    if (!currentZReportCalculatedData) return;
+    
+    const occupiedTables = getOccupiedTableNumbersList();
+    if (occupiedTables.length > 0) {
+      closeDayEndModal();
+      showDayEndOccupiedWarning(occupiedTables);
+      return;
+    }
   
   // 1. Physical Cash Audit
   const actualCash = parseFloat(document.getElementById("dayEndActualCashInput")?.value || 0);
