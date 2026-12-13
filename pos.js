@@ -12,7 +12,7 @@
 
 import { get, onValue } from './vendor/firebase.bundle.js';
 import { erpState, currentTenant, currentTenantInfo, currentUserRole, activeBillId, setActiveBillId, currentCategoryFilter, setCurrentCategoryFilter } from './state.js';
-import { showLiveToast, sendInvoiceViaWhatsApp, showCustomInputModal, getLocalDateString } from './utils.js';
+import { showLiveToast, sendInvoiceViaWhatsApp, showCustomInputModal, getLocalDateString, escapeHTML } from './utils.js';
 import { convertRecipeQtyToBaseUnit, getDishStationTarget } from './menu.js';
 import { formatReceiptRawText, formatStationOrderTicket, formatCancellationTicket, sendDirectSilentPrint } from './printer.js';
 
@@ -1721,46 +1721,57 @@ export function calculateSplitPaymentBalance() {
   }
 }
 
-// 🖨️ KOT & BOT SLIP DISPATCHER
+// 🖨️ KOT & BOT SLIP DISPATCHER (HIGH-CONTRAST LARGE READABLE FONT + DATE INCLUDED)
 async function dispatchStationPrintSlip(targetPrinter, payload, ticketType) {
   const modalContainer = document.getElementById("kotPrintModal");
   if (!modalContainer) return;
-
+  
   const tableEl = document.getElementById("kotPrintTable");
   const typeEl = document.getElementById("kotPrintType");
+  const dateEl = document.getElementById("kotPrintDate");
   const timeEl = document.getElementById("kotPrintTime");
   const itemsContainer = document.getElementById("kotPrintItems");
   const titleHeader = document.getElementById("kotPrintModalHeaderTitle");
-
+  
   if (titleHeader) {
     titleHeader.innerText = ticketType === "BOT" ? "*** BAR ORDER TICKET (BOT) ***" : "*** KITCHEN ORDER TICKET (KOT) ***";
   }
   const staffEl = document.getElementById("kotPrintStaff");
-const activeStaff = payload.cashierName || payload.waiterName || localStorage.getItem("current_cashier_name") || "Staff";
-
-if (tableEl) tableEl.innerText = `TABLE: ${payload.tableNo || 'N/A'}`;
-if (typeEl) typeEl.innerText = `TYPE: ${(payload.orderType || 'DINE-IN').toUpperCase()}`;
-if (timeEl) timeEl.innerText = new Date(payload.timestamp || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-if (staffEl) staffEl.innerText = `SERVER: ${activeStaff}`;
-
-if (itemsContainer) {
-  itemsContainer.innerHTML = payload.items.map(i => `
-      <div style="border-bottom: 1.5px dashed #000000; padding: 4px 0; margin-bottom: 3px; width: 100%; color: #000000;">
+  const activeStaff = payload.cashierName || payload.waiterName || localStorage.getItem("current_cashier_name") || "Staff";
+  const orderTimeVal = payload.timestamp || Date.now();
+  const orderDateStr = getLocalDateString(orderTimeVal);
+  const orderTimeStr = new Date(orderTimeVal).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  
+  if (tableEl) tableEl.innerText = `TABLE: ${payload.tableNo || 'N/A'}`;
+  if (typeEl) typeEl.innerText = `TYPE: ${(payload.orderType || 'DINE-IN').toUpperCase()}`;
+  if (dateEl) dateEl.innerText = `DATE: ${orderDateStr}`;
+  if (timeEl) timeEl.innerText = orderTimeStr;
+  if (staffEl) staffEl.innerText = `SERVER: ${activeStaff}`;
+  
+  const is58 = (erpState.settings?.paperWidth === "58mm");
+  const itemFontSize = is58 ? "16.5px" : "19px";
+  const qtyFontSize = is58 ? "19px" : "22px";
+  const addonFontSize = is58 ? "11px" : "12px";
+  const noteFontSize = is58 ? "12.5px" : "14px";
+  
+  if (itemsContainer) {
+    itemsContainer.innerHTML = payload.items.map(i => `
+      <div style="border-bottom: 1.5px dashed #000000; padding: 5px 0; margin-bottom: 3px; width: 100%; color: #000000;">
         <div style="display: flex; justify-content: space-between; align-items: flex-start; width: 100%;">
-          <span style="flex: 1; font-weight: 900; font-size: 15px; line-height: 1.3; color: #000000; word-break: break-word;">
-            ${i.name}${i.isAddOn ? ' <span style="font-size: 11px; border: 1.5px solid #000000; padding: 0 3px; font-weight: 900;">ADD-ON</span>' : ''}
+          <span style="flex: 1; min-width: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; font-weight: 900; font-size: ${itemFontSize}; line-height: 1.25; color: #000000; overflow-wrap: break-word; word-break: break-word;">
+            ${escapeHTML(i.name)}${i.isAddOn ? ` <span style="font-size: ${addonFontSize}; border: 1.5px solid #000000; padding: 0 3px; font-weight: 900; vertical-align: middle;">ADD-ON</span>` : ''}
           </span>
-          <span style="flex-shrink: 0; font-weight: 900; font-size: 17px; text-align: right; padding-left: 6px; color: #000000; white-space: nowrap;">
+          <span style="flex-shrink: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; font-weight: 900; font-size: ${qtyFontSize}; line-height: 1.15; text-align: right; padding-left: 8px; color: #000000; white-space: nowrap;">
             x${i.qty}
           </span>
         </div>
-        ${i.note ? `<div style="font-size: 12px; font-weight: 900; background: #eee; padding: 2px 4px; margin-top: 3px; border-left: 3px solid #000000; color: #000000;">>> NOTE: ${i.note}</div>` : ''}
+        ${i.note ? `<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; font-size: ${noteFontSize}; font-weight: 800; background: #eeeeee; padding: 2px 5px; margin-top: 4px; border-left: 3px solid #000000; color: #000000; overflow-wrap: break-word; word-break: break-word;">>> NOTE: ${escapeHTML(i.note)}</div>` : ''}
       </div>
     `).join("");
-}
-
+  }
+  
   const rawText = formatStationOrderTicket(payload, ticketType);
-return await sendDirectSilentPrint(targetPrinter, rawText, "kotPrintModal");
+  return await sendDirectSilentPrint(targetPrinter, rawText, "kotPrintModal");
 }
 
 // 🖨️ SMART STATION ORDER SENDER
