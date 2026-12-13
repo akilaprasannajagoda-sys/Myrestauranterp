@@ -3353,36 +3353,37 @@ grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
     </div>
   </div>
 
-<!-- THERMAL PRINTABLE KOT & BOT SLIP (100% CHEF-FRIENDLY & ZERO CLIPPING) -->
-<div id="kotPrintModal" style="display: none;" class="font-mono text-black">
-  <div style="text-align: center; border-bottom: 2px dashed #000; padding-bottom: 4px; margin-bottom: 4px;">
-    <div id="kotPrintModalHeaderTitle" style="font-size: 13px; font-weight: 900; letter-spacing: 0.5px;">*** KITCHEN ORDER TICKET (KOT) ***</div>
+<!-- THERMAL PRINTABLE KOT & BOT SLIP (100% CHEF-FRIENDLY, HIGH-READABILITY & ZERO CLIPPING) -->
+<div id="kotPrintModal" style="display: none; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; color: #000000;">
+  <div style="text-align: center; border-bottom: 2px dashed #000000; padding-bottom: 4px; margin-bottom: 4px;">
+    <div id="kotPrintModalHeaderTitle" style="font-size: 13.5px; font-weight: 900; letter-spacing: 0.4px;">*** KITCHEN ORDER TICKET (KOT) ***</div>
     
     <!-- ලොකුවට කැපී පෙනෙන මේස අංකය -->
-    <div style="font-size: 17px; font-weight: 900; border: 2px solid #000; padding: 2px 4px; margin: 3px auto; display: inline-block; min-width: 44mm; text-align: center;">
+    <div style="font-size: 18px; font-weight: 900; border: 2px solid #000000; padding: 2px 4px; margin: 3px auto; display: inline-block; min-width: 44mm; text-align: center;">
       <span id="kotPrintTable">TABLE: 01</span>
     </div>
     
-<div style="display: flex; justify-content: space-between; font-size: 10.5px; font-weight: bold; margin-top: 3px; padding: 0 1mm;">
-  <span id="kotPrintType">TYPE: DINE-IN</span>
-  <span id="kotPrintTime">00:00:00 PM</span>
-</div>
-<div style="display: flex; justify-content: space-between; font-size: 10px; font-weight: 800; margin-top: 2px; padding: 0 1mm;">
-  <span id="kotPrintStaff">SERVER: Staff</span>
-</div>
-</div>
-
-<!-- කෑම සහ ප්‍රමාණය Header -->
-  <div style="display: flex; justify-content: space-between; font-size: 11px; font-weight: 900; border-bottom: 1px solid #000; padding: 2px 1mm; margin-bottom: 3px;">
+    <div style="display: flex; justify-content: space-between; font-size: 11px; font-weight: 800; margin-top: 3px; padding: 0 1mm; gap: 4px;">
+      <span id="kotPrintType">TYPE: DINE-IN</span>
+      <span id="kotPrintDate" style="white-space: nowrap;">DATE: 2026-00-00</span>
+    </div>
+    <div style="display: flex; justify-content: space-between; font-size: 11px; font-weight: 800; margin-top: 2px; padding: 0 1mm; gap: 4px;">
+      <span id="kotPrintStaff" style="flex: 1; min-width: 0; text-align: left; overflow-wrap: break-word;">SERVER: Staff</span>
+      <span id="kotPrintTime" style="flex-shrink: 0; text-align: right; white-space: nowrap;">00:00:00 PM</span>
+    </div>
+  </div>
+  
+  <!-- කෑම සහ ප්‍රමාණය Header -->
+  <div style="display: flex; justify-content: space-between; font-size: 12px; font-weight: 900; border-bottom: 1.5px solid #000000; padding: 2px 1mm; margin-bottom: 3px;">
     <span>ITEM NAME</span>
     <span style="padding-right: 2mm;">QTY</span>
   </div>
   
   <div id="kotPrintItems" style="width: 100%;"></div>
   
-  <div style="text-align: center; border-top: 2px dashed #000; padding-top: 4px; margin-top: 4px;">
-    <div style="font-size: 10px; font-weight: 900;">*** PREPARE FRESH & QUICK ***</div>
-    <div style="font-size: 9px; color: #333; margin-top: 2px;">Software by systems.lk | 0760672029</div>
+  <div style="text-align: center; border-top: 2px dashed #000000; padding-top: 4px; margin-top: 4px;">
+    <div style="font-size: 10.5px; font-weight: 900;">*** PREPARE FRESH & QUICK ***</div>
+    <div style="font-size: 9px; color: #333333; margin-top: 2px;">Software by systems.lk | 0760672029</div>
   </div>
 </div>
 
@@ -5097,6 +5098,27 @@ window.closeApplication = function() {
       <button type="button" onclick="document.getElementById('dayEndPendingWarningModal').classList.add('hidden')" class="flex-1 py-2.5 rounded-xl border border-gray-300 text-gray-600 hover:bg-gray-50 cursor-pointer">Close</button>
       <button type="button" onclick="document.getElementById('dayEndPendingWarningModal').classList.add('hidden'); openPendingOfflineBillsView();" class="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-md cursor-pointer">
         📦 Pending Bills & Sync
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- 🚫 DAY-END BLOCKED WARNING MODAL (IF ANY TABLE IS OCCUPIED) -->
+<div id="dayEndOccupiedWarningModal" class="hidden fixed inset-0 bg-black bg-opacity-75 z-50 flex items-center justify-center p-4">
+  <div class="bg-white rounded-3xl w-full max-w-md shadow-2xl border-2 border-red-500 p-6 space-y-4 text-center">
+    <div class="w-14 h-14 rounded-2xl bg-red-100 text-red-600 flex items-center justify-center mx-auto text-2xl">
+      <i class="fa-solid fa-chair"></i>
+    </div>
+    <div>
+      <h3 class="font-black text-red-700 text-base">Day-End (Z-Report) දැමිය නොහැක!</h3>
+      <p id="dayEndOccupiedWarningText" class="text-xs text-gray-600 mt-1.5 font-semibold leading-relaxed">
+        දැනට Occupied වී ඇති මේස පවතී. Day-End දැමීමට පෙර එම මේස වල බිල්පත් අවසන් (Settle) කරන්න.
+      </p>
+    </div>
+    <div class="flex gap-2 pt-2 text-xs font-bold">
+      <button type="button" onclick="document.getElementById('dayEndOccupiedWarningModal').classList.add('hidden')" class="flex-1 py-2.5 rounded-xl border border-gray-300 text-gray-600 hover:bg-gray-50 cursor-pointer">Close</button>
+      <button type="button" onclick="document.getElementById('dayEndOccupiedWarningModal').classList.add('hidden'); switchView('tables');" class="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-md cursor-pointer">
+        🍽️ Tables වෙත යන්න
       </button>
     </div>
   </div>
