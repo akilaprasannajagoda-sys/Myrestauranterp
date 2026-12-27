@@ -890,10 +890,11 @@ if (matchedEmp) {
     POS.renderPOSDishesGrid();
     Tables.renderAreaFiltersUI();
     Tables.renderTablesFloorGrid();
-    POS.renderBillTabsBar();
-    POS.syncActiveBillToFormUI();
-    
-    startLiveClockWidget();
+   POS.renderBillTabsBar();
+POS.syncActiveBillToFormUI();
+syncSettingsUI();
+
+startLiveClockWidget();
     resetInactivityTimer();
     loadInstalledPrintersToUI();
     promptMainPcRoleIfUnset();
@@ -1077,29 +1078,44 @@ const profData = {
 document.getElementById("printerRoutingForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   if (!dbRef || !currentTenant) return;
-
+  
   const isSilent = document.getElementById("silentPrintEnabled")?.checked ?? true;
   const paperWidth = document.getElementById("setPaperWidth")?.value || "80mm";
-
+  
   const printersData = {
-    p1: { name: document.getElementById("p1_name")?.value.trim() || "Main Cashier 1", device: document.getElementById("p1_device")?.value.trim() || "POS-80", bill: document.getElementById("p1_bill")?.checked || false, kot: document.getElementById("p1_kot")?.checked || false },
-    p2: { name: document.getElementById("p2_name")?.value.trim() || "Hot Kitchen KOT", device: document.getElementById("p2_device")?.value.trim() || "POS80-Kitchen", bill: document.getElementById("p2_bill")?.checked || false, kot: document.getElementById("p2_kot")?.checked || false },
-    p3: { name: document.getElementById("p3_name")?.value.trim() || "Juice & Bar BOT", device: document.getElementById("p3_device")?.value.trim() || "POS80-Bar", bill: document.getElementById("p3_bill")?.checked || false, kot: document.getElementById("p3_kot")?.checked || false },
-    p4: { name: document.getElementById("p4_name")?.value.trim() || "Cashier 2 / Accounts", device: document.getElementById("p4_device")?.value.trim() || "POS80-Accounts", bill: document.getElementById("p4_bill")?.checked || false, kot: document.getElementById("p4_kot")?.checked || false },
-    p5: { name: document.getElementById("p5_name")?.value.trim() || "Accounts Payslip Printer", device: document.getElementById("p5_device")?.value.trim() || "", bill: false, kot: false, payslip: document.getElementById("p5_payslip")?.checked ?? true }
+    p1: { name: document.getElementById("p1_name")?.value.trim() || "Main Cashier 1", device: document.getElementById("p1_device")?.value.trim() ?? "", bill: document.getElementById("p1_bill")?.checked || false, kot: document.getElementById("p1_kot")?.checked || false },
+    p2: { name: document.getElementById("p2_name")?.value.trim() || "Hot Kitchen KOT", device: document.getElementById("p2_device")?.value.trim() ?? "", bill: document.getElementById("p2_bill")?.checked || false, kot: document.getElementById("p2_kot")?.checked || false },
+    p3: { name: document.getElementById("p3_name")?.value.trim() || "Juice & Bar BOT", device: document.getElementById("p3_device")?.value.trim() ?? "", bill: document.getElementById("p3_bill")?.checked || false, kot: document.getElementById("p3_kot")?.checked || false },
+    p4: { name: document.getElementById("p4_name")?.value.trim() || "Cashier 2 / Accounts", device: document.getElementById("p4_device")?.value.trim() ?? "", bill: document.getElementById("p4_bill")?.checked || false, kot: document.getElementById("p4_kot")?.checked || false },
+    p5: { name: document.getElementById("p5_name")?.value.trim() || "Accounts Payslip Printer", device: document.getElementById("p5_device")?.value.trim() ?? "", bill: false, kot: false, payslip: document.getElementById("p5_payslip")?.checked ?? true }
   };
-
+  
+  if (!erpState.settings) erpState.settings = {};
+  erpState.settings.silentPrintEnabled = isSilent;
+  erpState.settings.paperWidth = paperWidth;
+  erpState.settings.printers = printersData;
+  
   try {
-    await update(ref(dbInstance, `tenants/${currentTenant}/settings`), { 
-      silentPrintEnabled: isSilent, 
-      paperWidth: paperWidth,
-      printers: printersData 
-    });
-    if (!erpState.settings) erpState.settings = {};
-    erpState.settings.silentPrintEnabled = isSilent;
-    erpState.settings.paperWidth = paperWidth;
-    erpState.settings.printers = printersData;
-    showLiveToast("🖨️ Printers Updated", "Printers සහ කඩදාසි සැකසුම් සාර්ථකව යාවත්කාලීන විය.", "success", "fa-print");
+    localStorage.setItem("cached_erp_settings", JSON.stringify(erpState.settings));
+  } catch (cacheErr) {}
+  if (window.electronAPI && window.electronAPI.vaultSaveSnapshot) {
+    window.electronAPI.vaultSaveSnapshot({ tenantId: currentTenant, nodeKey: "settings", data: erpState.settings }).catch(() => {});
+  }
+  
+  try {
+    if (navigator.onLine && authInstance.currentUser) {
+      await withCloudTimeout(
+        update(ref(dbInstance, `tenants/${currentTenant}/settings`), {
+          silentPrintEnabled: isSilent,
+          paperWidth: paperWidth,
+          printers: printersData
+        }),
+        6000
+      );
+      showLiveToast("🖨️ Printers Updated", "Printers සහ කඩදාසි සැකසුම් සාර්ථකව යාවත්කාලීන විය.", "success", "fa-print");
+    } else {
+      showLiveToast("🖨️ Saved Locally", "Internet නොමැති නිසා Printer සැකසුම් මෙම පරිගණකයේ සේව් විය.", "warning", "fa-print");
+    }
   } catch (err) {
     showLiveToast("⚠️ Printers Error", "Printers සැකසීමේදී දෝෂයක්: " + err.message, "warning", "fa-triangle-exclamation");
   }
@@ -2260,14 +2276,15 @@ export function switchView(viewName) {
   }
 
   if (viewName === "settings") {
-    loadInstalledPrintersToUI();
-    if (window.electronAPI && window.electronAPI.getLocalServerInfo) {
-      window.electronAPI.getLocalServerInfo().then(info => {
-        const badge = document.getElementById("lanServerIpDisplay");
-        if (badge) badge.innerText = info.serverUrl;
-      }).catch(() => {});
-    }
+  syncSettingsUI();
+  loadInstalledPrintersToUI();
+  if (window.electronAPI && window.electronAPI.getLocalServerInfo) {
+    window.electronAPI.getLocalServerInfo().then(info => {
+      const badge = document.getElementById("lanServerIpDisplay");
+      if (badge) badge.innerText = info.serverUrl;
+    }).catch(() => {});
   }
+}
 
  closeSidebarDrawer();
 }
