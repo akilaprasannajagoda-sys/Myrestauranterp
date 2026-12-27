@@ -2602,34 +2602,35 @@ grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
 </div>
 
 
-                <!-- Slot 2: Hot Kitchen KOT -->
-                <div class="p-3.5 bg-gray-50 border border-gray-200 rounded-2xl space-y-2">
-                  <div class="flex items-center justify-between">
-                    <span class="text-xs font-black text-gray-800">🖨️ Printer 2 (Kitchen)</span>
-                    <span class="text-[9px] bg-yellow-100 text-yellow-800 font-bold px-1.5 py-0.2 rounded">Kitchen</span>
-                  </div>
-                  <div>
-                    <label class="text-[9px] text-gray-500 uppercase block mb-0.5">Custom Label</label>
-                    <input type="text" id="p2_name" value="Hot Kitchen KOT" class="w-full p-1.5 border rounded-lg text-xs bg-white outline-none">
-                  </div>
-                  <div>
-                    <label class="text-[9px] text-indigo-700 uppercase block mb-0.5">Windows Printer</label>
-                    <input type="text" id="p2_device" list="installedPrintersList" placeholder="Select Printer" value="POS80-Kitchen" class="w-full p-1.5 border border-indigo-300 rounded-lg text-xs font-mono bg-white outline-none text-indigo-900">
-                  </div>
-       <div class="space-y-1 text-[11px] text-gray-600 pt-1 border-t border-gray-200">
-  <label class="flex items-center gap-1.5 cursor-pointer">
-    <input type="checkbox" id="p1_bill" checked class="w-4 h-4 text-blue-600 rounded">
-    <span>Print Bills</span>
-  </label>
-  <label class="flex items-center gap-1.5 cursor-pointer">
-    <input type="checkbox" id="p1_kot" class="w-4 h-4 text-yellow-600 rounded">
-    <span>Print KOT</span>
-  </label>
+              <!-- Slot 2: Hot Kitchen KOT -->
+<div class="p-3.5 bg-gray-50 border border-gray-200 rounded-2xl space-y-2">
+  <div class="flex items-center justify-between">
+    <span class="text-xs font-black text-gray-800">🖨️ Printer 2 (Kitchen)</span>
+    <span class="text-[9px] bg-yellow-100 text-yellow-800 font-bold px-1.5 py-0.2 rounded">Kitchen</span>
+  </div>
+  <div>
+    <label class="text-[9px] text-gray-500 uppercase block mb-0.5">Custom Label</label>
+    <input type="text" id="p2_name" value="Hot Kitchen KOT" class="w-full p-1.5 border rounded-lg text-xs bg-white outline-none">
+  </div>
+  <div>
+    <label class="text-[9px] text-indigo-700 uppercase block mb-0.5">Windows Printer</label>
+    <input type="text" id="p2_device" list="installedPrintersList" placeholder="Select Printer" value="POS80-Kitchen" class="w-full p-1.5 border border-indigo-300 rounded-lg text-xs font-mono bg-white outline-none text-indigo-900">
+  </div>
+  <div class="space-y-1 text-[11px] text-gray-600 pt-1 border-t border-gray-200">
+    <label class="flex items-center gap-1.5 cursor-pointer">
+      <input type="checkbox" id="p2_bill" class="w-4 h-4 text-blue-600 rounded">
+      <span>Print Bills</span>
+    </label>
+    <label class="flex items-center gap-1.5 cursor-pointer">
+      <input type="checkbox" id="p2_kot" checked class="w-4 h-4 text-yellow-600 rounded">
+      <span>Print KOT</span>
+    </label>
+  </div>
+  <button type="button" onclick="testDirectPrinter('p2')" class="w-full py-1 bg-gray-200 hover:bg-gray-300 text-gray-700 rounded-lg text-[10px] font-bold transition cursor-pointer">
+    <i class="fa-solid fa-vial"></i> Test Print
+  </button>
 </div>
-                  <button type="button" onclick="testDirectPrinter('p2')" class="w-full py-1 bg-gray-200 hover:bg-gray-300 text-gray-700 rounded-lg text-[10px] font-bold transition cursor-pointer">
-                    <i class="fa-solid fa-vial"></i> Test Print
-                  </button>
-                </div>
+                  
                 
                 <!-- Slot 3: Juice / Bar Counter -->
                 <div class="p-3.5 bg-gray-50 border border-gray-200 rounded-2xl space-y-2">
